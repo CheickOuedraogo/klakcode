@@ -1,7 +1,7 @@
 # KlakCode
 
 IDE natif en Rust (GPUI), en développement. Édition, annulation et enregistrement
-d'un fichier ; les onglets, la palette et la recherche restent à faire.
+de fichiers en onglets ; l'explorateur, la palette et la recherche restent à faire.
 
 ```sh
 cargo run --release -- chemin/du/fichier

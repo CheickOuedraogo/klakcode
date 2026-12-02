@@ -22,7 +22,7 @@ actions!(
     ]
 );
 
-pub fn bind_keys(cx: &mut App) {
+pub(crate) fn bind_keys(cx: &mut App) {
     let context = Some("Editor");
     cx.bind_keys([
         KeyBinding::new("backspace", Backspace, context),
@@ -72,6 +72,12 @@ pub fn bind_keys(cx: &mut App) {
     ]);
 }
 
+pub(crate) enum CloseAnswer {
+    Saved,
+    Discard,
+    Cancel,
+}
+
 pub struct Editor {
     pub(crate) focus_handle: FocusHandle,
     pub(crate) doc: Document,
@@ -88,7 +94,6 @@ pub struct Editor {
     /// Date du fichier à l'ouverture ou au dernier enregistrement.
     modified: Option<SystemTime>,
     saving: bool,
-    closing: bool,
     message: Option<SharedString>,
     /// Faux pendant un chargement ou après un échec d'ouverture.
     editable: bool,
@@ -110,7 +115,6 @@ impl Editor {
             path: None,
             modified: None,
             saving: false,
-            closing: false,
             message: None,
             editable: true,
             selecting: false,
@@ -213,13 +217,12 @@ impl Editor {
         cx.spawn_in(window, async move |this, cx| {
             let result = Self::write_file(&this, cx).await;
             let saved = matches!(result, Ok(true));
-            this.update_in(cx, |this, window, cx| {
+            this.update(cx, |this, cx| {
                 this.saving = false;
                 this.message = match result {
                     Ok(_) => None,
                     Err(error) => Some(format!("Échec de l'enregistrement : {error}").into()),
                 };
-                window.focus(&this.focus_handle);
                 cx.notify();
             })
             .ok();
@@ -287,15 +290,25 @@ impl Editor {
         Ok(true)
     }
 
-    /// Vrai si la fenêtre peut se fermer tout de suite ; sinon, demande quoi faire.
-    pub fn request_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if !self.doc.is_dirty() && !self.saving {
-            return true;
-        }
-        if self.closing {
-            return false;
-        }
-        self.closing = true;
+    pub(crate) fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+
+    pub(crate) fn is_dirty(&self) -> bool {
+        self.doc.is_dirty()
+    }
+
+    /// Document sans nom, jamais modifié.
+    pub(crate) fn is_blank(&self) -> bool {
+        self.path.is_none() && self.doc.is_empty() && !self.doc.is_dirty() && !self.saving
+    }
+
+    /// Demande quoi faire des modifications.
+    pub(crate) fn confirm_close(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<CloseAnswer> {
         let answer = window.prompt(
             PromptLevel::Warning,
             "Enregistrer les modifications ?",
@@ -307,29 +320,16 @@ impl Editor {
             ],
             cx,
         );
-        cx.spawn_in(window, async move |this, cx| {
-            let answer = answer.await;
-            let close = match answer {
-                Ok(0) => match this.update_in(cx, |this, window, cx| this.save(window, cx)) {
-                    Ok(task) => task.await,
-                    Err(_) => false,
-                },
-                Ok(1) => true,
-                _ => false,
-            };
-            this.update_in(cx, |this, window, _| {
-                this.closing = false;
-                // Une frappe pendant l'enregistrement annule la fermeture.
-                if close && (answer == Ok(1) || !this.doc.is_dirty()) {
-                    window.remove_window();
-                } else {
-                    window.focus(&this.focus_handle);
+        cx.spawn_in(window, async move |this, cx| match answer.await {
+            Ok(0) => match this.update_in(cx, |this, window, cx| this.save(window, cx)) {
+                Ok(task) => {
+                    if task.await { CloseAnswer::Saved } else { CloseAnswer::Cancel }
                 }
-            })
-            .ok();
+                Err(_) => CloseAnswer::Cancel,
+            },
+            Ok(1) => CloseAnswer::Discard,
+            _ => CloseAnswer::Cancel,
         })
-        .detach();
-        false
     }
 
     fn backspace(&mut self, _: &Backspace, _: &mut Window, cx: &mut Context<Self>) {
@@ -609,12 +609,13 @@ impl Render for Editor {
                 .text_color(theme::muted())
                 .text_size(px(12.))
                 .line_height(px(18.))
-                .child(if self.doc.is_dirty() {
+                .gap_3()
+                .child(div().min_w_0().truncate().child(if self.doc.is_dirty() {
                     SharedString::from(format!("● {}", self.title))
                 } else {
                     self.title.clone()
-                })
-                .child(status),
+                }))
+                .child(div().flex_none().child(status)),
         )
     }
 }
