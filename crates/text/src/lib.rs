@@ -2,8 +2,12 @@
 //! Toutes les positions sont des offsets en octets UTF-8.
 
 mod display;
+mod history;
+mod save;
 pub use display::DisplayLine;
+pub use save::Snapshot;
 
+use history::{Edit, History};
 use ropey::Rope;
 use std::{fs::File, io, ops::Range, path::Path};
 use unicode_segmentation::UnicodeSegmentation;
@@ -17,6 +21,7 @@ pub struct Document {
     goal_column: Option<usize>,
     /// Texte en cours de composition (accents, IME).
     pub marked: Option<Range<usize>>,
+    history: History,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -102,18 +107,74 @@ impl Document {
 
     /// Remplace `range` et place le curseur après le texte inséré.
     pub fn replace(&mut self, range: Range<usize>, text: &str) {
+        let composing = self.marked.take().is_some_and(|marked| marked == range);
+        if range.is_empty() && text.is_empty() {
+            return;
+        }
+        let before = (self.anchor, self.head);
+        let cursor = range.start + text.len();
+        let removed = self.slice(range.clone());
+        self.splice(range.clone(), text);
+        self.history.record(range, removed, text, before, (cursor, cursor), composing);
+        self.select(cursor, cursor);
+        self.history.can_merge = true;
+    }
+
+    fn splice(&mut self, range: Range<usize>, text: &str) {
         let start = self.rope.byte_to_char(range.start);
         let end = self.rope.byte_to_char(range.end);
         self.rope.remove(start..end);
         self.rope.insert(start, text);
+    }
+
+    pub fn undo(&mut self) -> bool {
+        let Some(edit) = self.history.pop_undo() else { return false };
         self.marked = None;
-        self.select(range.start + text.len(), range.start + text.len());
+        let Edit { start, removed, inserted, before, .. } = &edit;
+        self.splice(*start..*start + inserted.len(), removed);
+        self.select(before.0, before.1);
+        self.history.push_redo(edit);
+        true
+    }
+
+    pub fn redo(&mut self) -> bool {
+        let Some(edit) = self.history.pop_redo() else { return false };
+        self.marked = None;
+        let Edit { start, removed, inserted, after, .. } = &edit;
+        self.splice(*start..*start + removed.len(), inserted);
+        self.select(after.0, after.1);
+        self.history.push_undo(edit);
+        true
+    }
+
+    pub fn is_dirty(&self) -> bool {
+        self.history.is_dirty()
+    }
+
+    pub fn snapshot(&self) -> Snapshot {
+        Snapshot { rope: self.rope.clone(), state: self.history.state() }
+    }
+
+    pub fn mark_saved(&mut self, snapshot: &Snapshot) {
+        self.history.mark_saved(snapshot.state());
+    }
+
+    /// Fin de ligne du document, d'après sa première ligne.
+    pub fn newline(&self) -> &'static str {
+        let next = if self.line_count() > 1 { self.line_start(1) } else { 0 };
+        if next >= 2 && self.rope.byte(next - 2) == b'\r' { "\r\n" } else { "\n" }
+    }
+
+    /// Adapte les fins de ligne d'un texte collé à celles du document.
+    pub fn normalize(&self, text: &str) -> String {
+        text.replace("\r\n", "\n").replace('\n', self.newline())
     }
 
     pub fn select(&mut self, anchor: usize, head: usize) {
         self.anchor = self.floor_char(anchor);
         self.head = self.floor_char(head);
         self.goal_column = None;
+        self.history.can_merge = false;
     }
 
     /// Place le curseur sur la frontière de graphème la plus proche à gauche.
@@ -282,5 +343,113 @@ mod tests {
     fn long_line_is_cut_on_a_char() {
         let doc = Document::from_text(&format!("a{}", "é".repeat(display::MAX_LINE_BYTES)));
         assert!(doc.display_line(0).text.len() <= display::MAX_LINE_BYTES);
+    }
+
+    fn text(doc: &Document) -> String {
+        doc.slice(0..doc.len())
+    }
+
+    #[test]
+    fn undo_groups_typing_until_cursor_moves() {
+        let mut doc = Document::from_text("x");
+        doc.place_cursor(1, false);
+        for c in ["a", "b"] {
+            doc.replace(doc.selection(), c);
+        }
+        doc.move_cursor(Motion::Start, false);
+        doc.replace(doc.selection(), "c");
+        assert_eq!(text(&doc), "cxab");
+        assert!(doc.undo());
+        assert_eq!(text(&doc), "xab");
+        assert!(doc.undo());
+        assert_eq!(text(&doc), "x");
+        assert_eq!(doc.head(), 1);
+        assert!(!doc.undo());
+        assert!(doc.redo() && doc.redo() && !doc.redo());
+        assert_eq!(text(&doc), "cxab");
+    }
+
+    #[test]
+    fn undo_restores_replaced_selection() {
+        let mut doc = Document::from_text("bonjour");
+        doc.select(0, 3);
+        doc.replace(0..3, "é");
+        doc.undo();
+        assert_eq!(text(&doc), "bonjour");
+        assert_eq!(doc.selection(), 0..3);
+    }
+
+    #[test]
+    fn composition_is_one_undo_step() {
+        let mut doc = Document::from_text("a");
+        doc.replace(1..1, "^");
+        doc.marked = Some(1..2);
+        doc.select(2, 2);
+        doc.replace(1..2, "ê");
+        assert_eq!(text(&doc), "aê");
+        doc.undo();
+        assert_eq!(text(&doc), "a");
+        assert!(!doc.undo());
+        assert!(!doc.is_dirty());
+    }
+
+    #[test]
+    fn dirty_follows_the_saved_state() {
+        let mut doc = Document::from_text("");
+        assert!(!doc.is_dirty());
+        doc.replace(0..0, "a");
+        assert!(doc.is_dirty());
+        let snapshot = doc.snapshot();
+        // Frappe pendant l'enregistrement : le document reste modifié.
+        doc.replace(1..1, "b");
+        doc.mark_saved(&snapshot);
+        assert!(doc.is_dirty());
+        let snapshot = doc.snapshot();
+        doc.mark_saved(&snapshot);
+        assert!(!doc.is_dirty());
+        // Ne doit pas fusionner avec l'état enregistré.
+        doc.replace(2..2, "c");
+        assert!(doc.is_dirty());
+        doc.undo();
+        assert!(!doc.is_dirty());
+        assert_eq!(text(&doc), "ab");
+    }
+
+    #[test]
+    fn crlf_documents_keep_their_line_endings() {
+        let doc = Document::from_text("a\r\nb");
+        assert_eq!(doc.newline(), "\r\n");
+        assert_eq!(doc.normalize("x\ny\r\nz"), "x\r\ny\r\nz");
+        assert_eq!(Document::from_text("a\nb").newline(), "\n");
+        assert_eq!(Document::from_text("").newline(), "\n");
+    }
+
+    #[test]
+    fn save_replaces_the_file_and_leaves_no_temporary() {
+        let dir = std::env::temp_dir().join(format!("klakcode-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("été.txt");
+        std::fs::write(&path, "ancien").unwrap();
+        Document::from_text("nouveau\r\né").snapshot().write(&path).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "nouveau\r\né");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_keeps_permissions_and_symlinks() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let dir = std::env::temp_dir().join(format!("klakcode-link-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (path, link) = (dir.join("a.sh"), dir.join("lien"));
+        std::fs::write(&path, "a").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        symlink(&path, &link).unwrap();
+        Document::from_text("b").snapshot().write(&link).unwrap();
+        assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "b");
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o755);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

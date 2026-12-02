@@ -25,8 +25,9 @@ fn main() {
 
     Application::new().run(move |cx: &mut App| {
         ui::bind_keys(cx);
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        ui::prompt::install(cx);
         cx.bind_keys([KeyBinding::new("secondary-q", Quit, None)]);
-        cx.on_action(|_: &Quit, cx| cx.quit());
         cx.on_window_closed(|cx| {
             if cx.windows().is_empty() {
                 cx.quit();
@@ -50,11 +51,27 @@ fn main() {
         let opened = cx.open_window(options, |window, cx| {
             let editor = cx.new(|cx| Editor::new(path, cx));
             window.focus(&editor.focus_handle(cx));
+            let closing = editor.clone();
+            window.on_window_should_close(cx, move |window, cx| {
+                closing.update(cx, |editor, cx| editor.request_close(window, cx))
+            });
             editor
         });
         match opened {
             Ok(window) => {
                 cx.activate(true);
+                // Différé : l'action arrive pendant une mise à jour de la fenêtre.
+                cx.on_action(move |_: &Quit, cx| {
+                    cx.defer(move |cx| {
+                        window
+                            .update(cx, |editor, window, cx| {
+                                if editor.request_close(window, cx) {
+                                    window.remove_window();
+                                }
+                            })
+                            .ok();
+                    })
+                });
                 if bench {
                     bench::run(window, started, cx);
                 }

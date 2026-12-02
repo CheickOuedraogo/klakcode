@@ -1,9 +1,7 @@
 # KlakCode
 
-IDE natif en Rust. Prototype, étape 1.
-
-Fenêtre, saisie et défilement avec GPUI. L'enregistrement, l'annulation et les
-onglets arrivent à l'étape 2 : le prototype ne modifie jamais vos fichiers.
+IDE natif en Rust (GPUI), en développement. Édition, annulation et enregistrement
+d'un fichier ; les onglets, la palette et la recherche restent à faire.
 
 ```sh
 cargo run --release -- chemin/du/fichier

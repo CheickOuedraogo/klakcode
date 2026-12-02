@@ -21,6 +21,14 @@ pub fn selection() -> Rgba {
 pub fn cursor() -> Rgba {
     rgb(0x7aa8ff)
 }
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+pub fn accent() -> Rgba {
+    rgb(0x2f5fb3)
+}
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+pub fn veil() -> Rgba {
+    rgba(0x000000aa)
+}
 pub fn status() -> Rgba {
     rgb(0x111317)
 }

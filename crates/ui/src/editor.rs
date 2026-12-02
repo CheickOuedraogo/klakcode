@@ -4,12 +4,12 @@ use crate::{
     theme,
 };
 use gpui::{
-    App, Bounds, ClipboardItem, Context, CursorStyle, EntityInputHandler, FocusHandle, Focusable,
+    App, AsyncWindowContext, Bounds, ClipboardItem, Context, CursorStyle, EntityInputHandler, FocusHandle, Focusable,
     KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
-    ScrollWheelEvent, SharedString, UTF16Selection, Window, actions, div, point, prelude::*, px,
+    PromptButton, PromptLevel, ScrollWheelEvent, SharedString, Task, UTF16Selection, WeakEntity, Window, actions, div, point, prelude::*, px,
     size,
 };
-use std::{ops::Range, path::PathBuf};
+use std::{io, ops::Range, path::{Path, PathBuf}, time::SystemTime};
 use text::{Document, Motion};
 
 actions!(
@@ -18,7 +18,7 @@ actions!(
         Backspace, Delete, Newline, Tab, Left, Right, Up, Down, LineStart, LineEnd, DocStart,
         DocEnd, PageUp, PageDown, SelectLeft, SelectRight, SelectUp, SelectDown, SelectLineStart,
         SelectLineEnd, SelectDocStart, SelectDocEnd, SelectPageUp, SelectPageDown, SelectAll, Copy,
-        Cut, Paste,
+        Cut, Paste, Undo, Redo, Save,
     ]
 );
 
@@ -55,6 +55,13 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("secondary-c", Copy, context),
         KeyBinding::new("secondary-x", Cut, context),
         KeyBinding::new("secondary-v", Paste, context),
+        KeyBinding::new("ctrl-insert", Copy, context),
+        KeyBinding::new("shift-insert", Paste, context),
+        KeyBinding::new("shift-delete", Cut, context),
+        KeyBinding::new("secondary-z", Undo, context),
+        KeyBinding::new("secondary-shift-z", Redo, context),
+        KeyBinding::new("secondary-y", Redo, context),
+        KeyBinding::new("secondary-s", Save, context),
     ]);
     #[cfg(target_os = "macos")]
     cx.bind_keys([
@@ -77,6 +84,11 @@ pub struct Editor {
     pub latency: Latency,
     font: SharedString,
     title: SharedString,
+    path: Option<PathBuf>,
+    /// Date du fichier à l'ouverture ou au dernier enregistrement.
+    modified: Option<SystemTime>,
+    saving: bool,
+    closing: bool,
     message: Option<SharedString>,
     /// Faux pendant un chargement ou après un échec d'ouverture.
     editable: bool,
@@ -95,6 +107,10 @@ impl Editor {
             latency: Latency::default(),
             font: theme::mono_font(cx),
             title: "Sans titre".into(),
+            path: None,
+            modified: None,
+            saving: false,
+            closing: false,
             message: None,
             editable: true,
             selecting: false,
@@ -109,13 +125,22 @@ impl Editor {
         self.title = path.display().to_string().into();
         self.message = Some("Chargement…".into());
         self.editable = false;
-        let open = cx.background_executor().spawn(async move { Document::open(&path) });
+        self.path = Some(path.clone());
+        let open = cx.background_executor().spawn(async move {
+            let modified = modified(&path);
+            match Document::open(&path) {
+                // Chemin inexistant : le fichier sera créé à l'enregistrement.
+                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok((Document::default(), None)),
+                result => result.map(|doc| (doc, modified)),
+            }
+        });
         cx.spawn(async move |this, cx| {
             let result = open.await;
             this.update(cx, |this, cx| {
                 match result {
-                    Ok(doc) => {
+                    Ok((doc, modified)) => {
                         this.doc = doc;
+                        this.modified = modified;
                         this.message = None;
                         this.editable = true;
                     }
@@ -144,6 +169,7 @@ impl Editor {
             return;
         }
         self.latency.input();
+        self.message = None;
         self.doc.replace(range, text);
         self.reveal_cursor = true;
         cx.notify();
@@ -162,6 +188,148 @@ impl Editor {
     fn page(&self) -> isize {
         let rows = self.layout.as_ref().map_or(1., |l| l.bounds.size.height / theme::LINE_HEIGHT);
         (rows as isize - 1).max(1)
+    }
+
+    fn undo(&mut self, _: &Undo, _: &mut Window, cx: &mut Context<Self>) {
+        if self.doc.undo() {
+            self.reveal_cursor = true;
+            cx.notify();
+        }
+    }
+
+    fn redo(&mut self, _: &Redo, _: &mut Window, cx: &mut Context<Self>) {
+        if self.doc.redo() {
+            self.reveal_cursor = true;
+            cx.notify();
+        }
+    }
+
+    /// Renvoie vrai si le fichier a bien été écrit.
+    fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Task<bool> {
+        if self.saving || !self.editable {
+            return Task::ready(false);
+        }
+        self.saving = true;
+        cx.spawn_in(window, async move |this, cx| {
+            let result = Self::write_file(&this, cx).await;
+            let saved = matches!(result, Ok(true));
+            this.update_in(cx, |this, window, cx| {
+                this.saving = false;
+                this.message = match result {
+                    Ok(_) => None,
+                    Err(error) => Some(format!("Échec de l'enregistrement : {error}").into()),
+                };
+                window.focus(&this.focus_handle);
+                cx.notify();
+            })
+            .ok();
+            saved
+        })
+    }
+
+    async fn write_file(this: &WeakEntity<Self>, cx: &mut AsyncWindowContext) -> Result<bool, String> {
+        fn text(error: impl std::fmt::Display) -> String {
+            error.to_string()
+        }
+        let (path, expected) =
+            this.read_with(cx, |this, _| (this.path.clone(), this.modified)).map_err(text)?;
+        let path = match path {
+            Some(path) => {
+                let check = path.clone();
+                let actual =
+                    cx.background_executor().spawn(async move { modified(&check) }).await;
+                if actual != expected {
+                    let answer = cx.update(|window, cx| {
+                        window.prompt(
+                            PromptLevel::Warning,
+                            "Le fichier a changé sur le disque",
+                            Some("L'enregistrer remplacera ces changements."),
+                            &[
+                                PromptButton::Cancel("Annuler".into()),
+                                PromptButton::Other("Remplacer".into()),
+                            ],
+                            cx,
+                        )
+                    });
+                    if answer.map_err(text)?.await != Ok(1) {
+                        return Ok(false);
+                    }
+                }
+                path
+            }
+            None => {
+                let dir = std::env::current_dir().map_err(text)?;
+                let answer = cx.update(|_, cx| cx.prompt_for_new_path(&dir, None)).map_err(text)?;
+                match answer.await.map_err(text)?.map_err(text)? {
+                    Some(path) => path,
+                    None => return Ok(false),
+                }
+            }
+        };
+
+        let snapshot = this.read_with(cx, |this, _| this.doc.snapshot()).map_err(text)?;
+        let target = path.clone();
+        let (snapshot, result) = cx
+            .background_executor()
+            .spawn(async move {
+                let result = snapshot.write(&target).map(|()| modified(&target));
+                (snapshot, result)
+            })
+            .await;
+        let modified = result.map_err(text)?;
+        this.update(cx, |this, _| {
+            this.doc.mark_saved(&snapshot);
+            this.modified = modified;
+            this.title = path.display().to_string().into();
+            this.path = Some(path);
+        })
+        .map_err(text)?;
+        Ok(true)
+    }
+
+    /// Vrai si la fenêtre peut se fermer tout de suite ; sinon, demande quoi faire.
+    pub fn request_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.doc.is_dirty() && !self.saving {
+            return true;
+        }
+        if self.closing {
+            return false;
+        }
+        self.closing = true;
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            "Enregistrer les modifications ?",
+            Some(&self.title),
+            &[
+                PromptButton::Ok("Enregistrer".into()),
+                PromptButton::Other("Ne pas enregistrer".into()),
+                PromptButton::Cancel("Annuler".into()),
+            ],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            let answer = answer.await;
+            let close = match answer {
+                Ok(0) => match this.update_in(cx, |this, window, cx| this.save(window, cx)) {
+                    Ok(task) => task.await,
+                    Err(_) => false,
+                },
+                Ok(1) => true,
+                _ => false,
+            };
+            this.update_in(cx, |this, window, _| {
+                this.closing = false;
+                // Une frappe pendant l'enregistrement annule la fermeture.
+                if close && (answer == Ok(1) || !this.doc.is_dirty()) {
+                    window.remove_window();
+                } else {
+                    window.focus(&this.focus_handle);
+                }
+            })
+            .ok();
+        })
+        .detach();
+        false
     }
 
     fn backspace(&mut self, _: &Backspace, _: &mut Window, cx: &mut Context<Self>) {
@@ -201,7 +369,7 @@ impl Editor {
 
     fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-            self.insert(&text, cx);
+            self.insert(&self.doc.normalize(&text), cx);
         }
     }
 
@@ -346,6 +514,10 @@ impl Editor {
     }
 }
 
+fn modified(path: &Path) -> Option<SystemTime> {
+    std::fs::metadata(path).and_then(|m| m.modified()).ok()
+}
+
 impl Focusable for Editor {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus_handle.clone()
@@ -383,12 +555,15 @@ impl Render for Editor {
             .line_height(theme::LINE_HEIGHT)
             .on_action(cx.listener(Self::backspace))
             .on_action(cx.listener(Self::delete))
-            .on_action(cx.listener(|this, _: &Newline, _, cx| this.insert("\n", cx)))
+            .on_action(cx.listener(|this, _: &Newline, _, cx| this.insert(this.doc.newline(), cx)))
             .on_action(cx.listener(|this, _: &Tab, _, cx| this.insert("    ", cx)))
             .on_action(cx.listener(Self::select_all))
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::cut))
-            .on_action(cx.listener(Self::paste));
+            .on_action(cx.listener(Self::paste))
+            .on_action(cx.listener(Self::undo))
+            .on_action(cx.listener(Self::redo))
+            .on_action(cx.listener(|this, _: &Save, window, cx| this.save(window, cx).detach()));
         motions!(root,
             Left => |_: &Self| Motion::Left, false;
             Right => |_: &Self| Motion::Right, false;
@@ -434,7 +609,11 @@ impl Render for Editor {
                 .text_color(theme::muted())
                 .text_size(px(12.))
                 .line_height(px(18.))
-                .child(self.title.clone())
+                .child(if self.doc.is_dirty() {
+                    SharedString::from(format!("● {}", self.title))
+                } else {
+                    self.title.clone()
+                })
                 .child(status),
         )
     }
