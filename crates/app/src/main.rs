@@ -41,10 +41,10 @@ fn main() {
                 cx,
             ))),
             titlebar: Some(TitlebarOptions {
-                title: Some("Prototype".into()),
+                title: Some("KlakCode".into()),
                 ..Default::default()
             }),
-            app_id: Some("ide-prototype".into()),
+            app_id: Some("klakcode".into()),
             ..Default::default()
         };
         let opened = cx.open_window(options, |window, cx| {

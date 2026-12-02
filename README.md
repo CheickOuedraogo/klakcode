@@ -1,4 +1,6 @@
-# IDE natif en Rust — prototype (étape 1)
+# KlakCode
+
+IDE natif en Rust. Prototype, étape 1.
 
 Fenêtre, saisie et défilement avec GPUI. L'enregistrement, l'annulation et les
 onglets arrivent à l'étape 2 : le prototype ne modifie jamais vos fichiers.
