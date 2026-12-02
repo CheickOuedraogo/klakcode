@@ -1,0 +1,17 @@
+[workspace]
+resolver = "3"
+members = ["crates/app", "crates/text", "crates/ui"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+# Dépendances optimisées même en debug : sans cela le rendu est trop lent pour juger la latence.
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
+
+[profile.release]
+lto = "thin"
