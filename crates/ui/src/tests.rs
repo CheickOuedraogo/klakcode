@@ -424,3 +424,44 @@ fn word_keys_move_select_and_delete(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("ctrl-left ctrl-left ctrl-left ctrl-delete");
     assert_eq!(text(&workspace, cx), "let  = somme");
 }
+
+fn active_text(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> String {
+    workspace.update(cx, |workspace, cx| {
+        let editor = workspace.active_editor().read(cx);
+        editor.doc.slice(0..editor.doc.len())
+    })
+}
+
+#[gpui::test]
+fn replace_one_by_one_then_all(cx: &mut TestAppContext) {
+    let (workspace, cx) = setup(cx, Vec::new());
+    cx.simulate_input("chat, chat, chat, chat");
+    cx.simulate_keystrokes("ctrl-home ctrl-h");
+    cx.simulate_input("chat");
+    // Tab passe au champ « Remplacer » ; Entrée remplace et va à la suivante.
+    cx.simulate_keystrokes("tab");
+    cx.simulate_input("chien");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(active_text(&workspace, cx), "chien, chat, chat, chat");
+    assert_eq!(find(&workspace, cx).0, "chat");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(active_text(&workspace, cx), "chien, chien, chat, chat");
+
+    // Tout remplacer : une seule annulation le défait.
+    cx.simulate_keystrokes("ctrl-alt-enter");
+    assert_eq!(active_text(&workspace, cx), "chien, chien, chien, chien");
+    cx.simulate_keystrokes("escape ctrl-z");
+    assert_eq!(active_text(&workspace, cx), "chien, chien, chat, chat");
+}
+
+#[gpui::test]
+fn replace_with_regex_groups(cx: &mut TestAppContext) {
+    let (workspace, cx) = setup(cx, Vec::new());
+    cx.simulate_input("a=1; b=22;");
+    cx.simulate_keystrokes("ctrl-h alt-r");
+    cx.simulate_input(r"(\w)=(\d+)");
+    cx.simulate_keystrokes("tab");
+    cx.simulate_input("$2:$1");
+    cx.simulate_keystrokes("ctrl-alt-enter");
+    assert_eq!(active_text(&workspace, cx), "1:a; 22:b;");
+}
