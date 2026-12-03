@@ -541,6 +541,7 @@ impl WindowTextSystem {
     ) -> Arc<LineLayout> {
         let mut last_run = None::<&TextRun>;
         let mut last_font: Option<FontId> = None;
+        let mut last_font_ref: Option<&Font> = None;
         let mut font_runs = self.font_runs_pool.lock().pop().unwrap_or_default();
         font_runs.clear();
 
@@ -564,8 +565,14 @@ impl WindowTextSystem {
             {
                 font_run.len += run.len;
             } else {
-                let font_id = self.resolve_font(&run.font);
+                // KlakCode : une ligne colorée a une passe par couleur, presque
+                // toujours dans la même police ; on évite de la rechercher à chaque fois.
+                let font_id = match (last_font, last_font_ref) {
+                    (Some(id), Some(font)) if *font == run.font => id,
+                    _ => self.resolve_font(&run.font),
+                };
                 last_font = Some(font_id);
+                last_font_ref = Some(&run.font);
                 font_runs.push(FontRun {
                     len: run.len,
                     font_id,

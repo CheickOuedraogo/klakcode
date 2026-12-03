@@ -196,12 +196,15 @@ impl Grammar {
             rope.byte_slice(range.start.min(len)..range.end.min(len)).chunks().map(str::as_bytes)
         };
         let mut found = Vec::new();
-        let mut captures = cursor.captures(&self.query, tree.root_node(), text);
-        while let Some((matched, index)) = captures.next() {
-            let capture = matched.captures()[*index];
-            let Some(kind) = self.kinds[capture.index as usize] else { continue };
-            let node = capture.node.byte_range();
-            found.push((node.start, node.end, matched.pattern_index, kind));
+        // `matches` plutôt que `captures` : ce dernier met les résultats en
+        // attente pour les rendre dans l'ordre, ce qui coûte cher ; on trie ensuite.
+        let mut matches = cursor.matches(&self.query, tree.root_node(), text);
+        while let Some(matched) = matches.next() {
+            for capture in matched.captures() {
+                let Some(kind) = self.kinds[capture.index as usize] else { continue };
+                let node = capture.node.byte_range();
+                found.push((node.start, node.end, matched.pattern_index, kind));
+            }
         }
         found.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)).then(b.2.cmp(&a.2)));
         found

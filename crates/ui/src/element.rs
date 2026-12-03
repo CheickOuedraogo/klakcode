@@ -2,7 +2,7 @@ use crate::{editor::Editor, theme};
 use gpui::{
     App, Bounds, ContentMask, Element, ElementId, ElementInputHandler, Entity, GlobalElementId,
     Hsla, InspectorElementId, IntoElement, LayoutId, PaintQuad, Pixels, ShapedLine, SharedString,
-    Style, TextRun, UnderlineStyle, Window, fill, point, px, relative, size,
+    Font, Style, TextRun, UnderlineStyle, Window, fill, point, px, relative, size,
 };
 use std::ops::Range;
 use text::DisplayLine;
@@ -38,26 +38,20 @@ pub(crate) struct Prepaint {
     cursor: Option<PaintQuad>,
 }
 
-fn shape(
-    text: SharedString,
-    color: Hsla,
-    underline: Option<Range<usize>>,
-    window: &Window,
-) -> ShapedLine {
-    shape_colored(text, color, underline, &[], window)
+fn shape(text: SharedString, font: &Font, color: Hsla, window: &Window) -> ShapedLine {
+    shape_colored(text, font, color, None, &[], window)
 }
 
 /// `colors` : plages affichées (triées, disjointes) et leur couleur ; le reste
 /// prend `color`. `underline` : composition en cours.
 fn shape_colored(
     text: SharedString,
+    font: &Font,
     color: Hsla,
     underline: Option<Range<usize>>,
     colors: &[(Range<usize>, Hsla)],
     window: &Window,
 ) -> ShapedLine {
-    let style = window.text_style();
-    let font = style.font();
     let len = text.len();
     let marked = underline.unwrap_or(0..0);
     let mut cuts: Vec<usize> = vec![0, len, marked.start.min(len), marked.end.min(len)];
@@ -78,23 +72,20 @@ fn shape_colored(
             .get(next_color)
             .filter(|(range, _)| range.start <= start)
             .map_or(color, |(_, color)| *color);
-        let underlined = start >= marked.start && end <= marked.end && !marked.is_empty();
-        let run = TextRun {
-            len: end - start,
-            font: font.clone(),
-            color: run_color,
-            background_color: None,
-            underline: underlined.then_some(UnderlineStyle {
-                color: Some(run_color),
-                thickness: px(1.),
-                wavy: false,
-            }),
-            strikethrough: None,
-        };
+        let underline = (start >= marked.start && end <= marked.end && !marked.is_empty()).then_some(
+            UnderlineStyle { color: Some(run_color), thickness: px(1.), wavy: false },
+        );
         // Deux morceaux identiques à la suite : un seul passage de mise en forme.
         match runs.last_mut() {
-            Some(last) if *last == TextRun { len: last.len, ..run.clone() } => last.len += run.len,
-            _ => runs.push(run),
+            Some(last) if last.color == run_color && last.underline == underline => last.len += end - start,
+            _ => runs.push(TextRun {
+                len: end - start,
+                font: font.clone(),
+                color: run_color,
+                background_color: None,
+                underline,
+                strikethrough: None,
+            }),
         }
     }
     window.text_system().shape_line(text, theme::FONT_SIZE, &runs, None)
@@ -156,8 +147,10 @@ impl Element for EditorElement {
         let head = doc.head();
         let selection = doc.selection();
         let head_line = doc.line_of(head);
+        let style = window.text_style();
+        let (font, text_color) = (style.font(), style.color);
 
-        let widest = shape("0".repeat(doc.line_count().to_string().len()).into(), muted, None, window);
+        let widest = shape("0".repeat(doc.line_count().to_string().len()).into(), &font, muted, window);
         let text_left = bounds.left() + PADDING + widest.width + PADDING;
         let text_bounds = Bounds::from_corners(point(text_left, bounds.top()), bounds.bottom_right());
 
@@ -170,7 +163,7 @@ impl Element for EditorElement {
 
             let display = doc.display_line(head_line);
             let index = display.to_display(head - doc.line_start(head_line));
-            let x = shape(display.text.into(), muted, None, window).x_for_index(index);
+            let x = shape(display.text.into(), &font, muted, window).x_for_index(index);
             let visible = text_bounds.size.width - PADDING;
             scroll_x = scroll_x.min(x).max((x - visible).max(px(0.)));
         }
@@ -194,7 +187,7 @@ impl Element for EditorElement {
             }
             _ => Vec::new(),
         }
-        .into_iter();                              
+        .into_iter();
 
         let mut rows = Vec::with_capacity(count);
         let mut selections = Vec::new();
@@ -205,7 +198,6 @@ impl Element for EditorElement {
             let (start, end) = (doc.line_start(line), doc.line_end(line));
             let display = doc.display_line(line);
             let marked = doc.marked.as_ref().and_then(|m| clip(m, start, end, &display));
-            let color = window.text_style().color;
             let spans: Vec<(Range<usize>, Hsla)> = colors
                 .next()
                 .unwrap_or_default()
@@ -215,7 +207,7 @@ impl Element for EditorElement {
                     (range, theme::highlight(kind).into())
                 })
                 .collect();
-            let shaped = shape_colored(display.text.clone().into(), color, marked, &spans, window);
+            let shaped = shape_colored(display.text.clone().into(), &font, text_color, marked, &spans, window);
 
             if line == head_line {
                 current_line = Some(fill(
@@ -246,8 +238,8 @@ impl Element for EditorElement {
                 ));
             }
 
-            let color = if line == head_line { window.text_style().color } else { muted };
-            let number = shape((line + 1).to_string().into(), color, None, window);
+            let color = if line == head_line { text_color } else { muted };
+            let number = shape((line + 1).to_string().into(), &font, color, window);
             rows.push(Row { start, y, display, shaped, number });
         }
 
