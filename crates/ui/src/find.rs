@@ -59,7 +59,8 @@ pub(crate) fn bind_keys(cx: &mut App) {
     cx.bind_keys(
         [
             "up", "down", "pageup", "pagedown", "shift-up", "shift-down", "shift-pageup", "shift-pagedown",
-            "secondary-home", "secondary-end", "secondary-shift-home", "secondary-shift-end",
+            "secondary-home", "secondary-end", "secondary-shift-home", "secondary-shift-end", "alt-up", "alt-down",
+            "alt-shift-up", "alt-shift-down", "secondary-shift-k", "secondary-/",
         ]
         .map(|key| KeyBinding::new(key, NoAction, bar)),
     );

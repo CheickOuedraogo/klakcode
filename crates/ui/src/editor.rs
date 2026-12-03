@@ -20,7 +20,8 @@ actions!(
         DocEnd, PageUp, PageDown, SelectLeft, SelectRight, SelectUp, SelectDown, SelectLineStart,
         SelectLineEnd, SelectDocStart, SelectDocEnd, SelectPageUp, SelectPageDown, SelectAll, Copy,
         Cut, Paste, Undo, Redo, Save, WordLeft, WordRight, SelectWordLeft, SelectWordRight,
-        DeleteWordLeft, DeleteWordRight,
+        DeleteWordLeft, DeleteWordRight, Outdent, ToggleComment, MoveLineUp, MoveLineDown, DuplicateLineUp,
+        DuplicateLineDown, DeleteLine,
     ]
 );
 
@@ -33,6 +34,13 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("enter", Newline, context),
         KeyBinding::new("shift-enter", Newline, context),
         KeyBinding::new("tab", Tab, context),
+        KeyBinding::new("shift-tab", Outdent, context),
+        KeyBinding::new("secondary-/", ToggleComment, context),
+        KeyBinding::new("alt-up", MoveLineUp, context),
+        KeyBinding::new("alt-down", MoveLineDown, context),
+        KeyBinding::new("alt-shift-up", DuplicateLineUp, context),
+        KeyBinding::new("alt-shift-down", DuplicateLineDown, context),
+        KeyBinding::new("secondary-shift-k", DeleteLine, context),
         KeyBinding::new("left", Left, context),
         KeyBinding::new("right", Right, context),
         KeyBinding::new("up", Up, context),
@@ -85,6 +93,13 @@ pub(crate) fn bind_keys(cx: &mut App) {
             (Box::new(Copy), "Édition : Copier"),
             (Box::new(Paste), "Édition : Coller"),
             (Box::new(SelectAll), "Sélection : Tout sélectionner"),
+            (Box::new(ToggleComment), "Édition : Commenter ou décommenter les lignes"),
+            (Box::new(MoveLineUp), "Édition : Monter les lignes"),
+            (Box::new(MoveLineDown), "Édition : Descendre les lignes"),
+            (Box::new(DuplicateLineUp), "Édition : Dupliquer les lignes au-dessus"),
+            (Box::new(DuplicateLineDown), "Édition : Dupliquer les lignes en dessous"),
+            (Box::new(DeleteLine), "Édition : Supprimer les lignes"),
+            (Box::new(Outdent), "Édition : Désindenter"),
             (Box::new(DocStart), "Aller : Début du fichier"),
             (Box::new(DocEnd), "Aller : Fin du fichier"),
         ],
@@ -213,6 +228,14 @@ impl Editor {
         cx.notify();
     }
 
+    /// Place le curseur ligne `line`, colonne `column` (en caractères).
+    pub(crate) fn go_to(&mut self, line: usize, column: usize, cx: &mut Context<Self>) {
+        let line = line.min(self.doc.line_count() - 1);
+        let text = self.doc.slice(self.doc.line_start(line)..self.doc.line_end(line));
+        let byte = text.char_indices().nth(column).map_or(text.len(), |(i, _)| i);
+        self.select_in_line(line, byte..byte, cx);
+    }
+
     pub fn is_ready(&self) -> bool {
         self.editable
     }
@@ -232,6 +255,33 @@ impl Editor {
         self.text_changed(cx);
         self.reveal_cursor = true;
         cx.notify();
+    }
+
+    /// Une opération sur le document qui fixe elle-même la sélection.
+    fn edit_with(&mut self, change: impl FnOnce(&mut Document), cx: &mut Context<Self>) {
+        if !self.editable {
+            return;
+        }
+        self.latency.input();
+        self.message = None;
+        change(&mut self.doc);
+        self.text_changed(cx);
+        self.reveal_cursor = true;
+        cx.notify();
+    }
+
+    fn tab(&mut self, cx: &mut Context<Self>) {
+        let (first, last) = self.doc.selected_lines();
+        if first != last {
+            self.edit_with(Document::indent_lines, cx);
+        } else {
+            self.insert(text::lines::INDENT, cx);
+        }
+    }
+
+    fn toggle_comment(&mut self, cx: &mut Context<Self>) {
+        let Some(prefix) = self.highlighter.as_ref().map(|h| h.language.line_comment()) else { return };
+        self.edit_with(|doc| doc.toggle_comment(prefix), cx);
     }
 
     fn insert(&mut self, text: &str, cx: &mut Context<Self>) {
@@ -640,8 +690,17 @@ impl Render for Editor {
             .line_height(theme::LINE_HEIGHT)
             .on_action(cx.listener(Self::backspace))
             .on_action(cx.listener(Self::delete))
-            .on_action(cx.listener(|this, _: &Newline, _, cx| this.insert(this.doc.newline(), cx)))
-            .on_action(cx.listener(|this, _: &Tab, _, cx| this.insert("    ", cx)))
+            .on_action(cx.listener(|this, _: &Newline, _, cx| this.edit_with(Document::newline_and_indent, cx)))
+            .on_action(cx.listener(|this, _: &Tab, _, cx| this.tab(cx)))
+            .on_action(cx.listener(|this, _: &Outdent, _, cx| this.edit_with(Document::outdent_lines, cx)))
+            .on_action(cx.listener(|this, _: &ToggleComment, _, cx| this.toggle_comment(cx)))
+            .on_action(cx.listener(|this, _: &MoveLineUp, _, cx| this.edit_with(|d| d.move_lines(false), cx)))
+            .on_action(cx.listener(|this, _: &MoveLineDown, _, cx| this.edit_with(|d| d.move_lines(true), cx)))
+            .on_action(cx.listener(|this, _: &DuplicateLineUp, _, cx| this.edit_with(|d| d.duplicate_lines(false), cx)))
+            .on_action(cx.listener(|this, _: &DuplicateLineDown, _, cx| {
+                this.edit_with(|d| d.duplicate_lines(true), cx)
+            }))
+            .on_action(cx.listener(|this, _: &DeleteLine, _, cx| this.edit_with(Document::delete_lines, cx)))
             .on_action(cx.listener(|this, _: &DeleteWordLeft, _, cx| this.delete_word(false, cx)))
             .on_action(cx.listener(|this, _: &DeleteWordRight, _, cx| this.delete_word(true, cx)))
             .on_action(cx.listener(Self::select_all))

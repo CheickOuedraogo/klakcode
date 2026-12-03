@@ -1,4 +1,5 @@
-//! Palette : commandes quand le texte commence par « > », fichiers sinon.
+//! Palette : commandes quand le texte commence par « > », numéro de ligne après
+//! « : », fichiers sinon.
 
 use crate::{
     text_input::{InputEvent, TextInput},
@@ -41,6 +42,8 @@ pub(crate) type Files = Arc<Vec<Arc<str>>>;
 pub(crate) enum PaletteEvent {
     Run(Box<dyn Action>),
     Open(PathBuf),
+    /// Ligne et colonne (en caractères), à partir de 0.
+    GoToLine(usize, usize),
     Dismiss,
     /// Liste des fichiers relue, à garder pour la prochaine ouverture.
     Listed(PathBuf, Files),
@@ -67,6 +70,10 @@ pub(crate) struct Palette {
     searching: bool,
     /// Entrée tapée avant la fin de la recherche : appliquée au résultat.
     confirm_when_ready: bool,
+    /// Lignes de l'éditeur actif, pour « : ».
+    lines: usize,
+    /// Mode « : » : la ligne visée, si le texte est un numéro valable.
+    go_to: Option<Option<(usize, usize)>>,
     _subscription: Subscription,
 }
 
@@ -84,6 +91,7 @@ impl Palette {
         commands: Vec<Command>,
         root: Option<PathBuf>,
         cached: Option<Files>,
+        lines: usize,
         cx: &mut Context<Self>,
     ) -> Self {
         let input = cx.new(|cx| TextInput::new("Rechercher un fichier, ou > pour les commandes", cx));
@@ -100,6 +108,8 @@ impl Palette {
             search: Task::ready(()),
             searching: false,
             confirm_when_ready: false,
+            lines,
+            go_to: None,
             _subscription: subscription,
         };
         this.list_files(cx);
@@ -142,6 +152,18 @@ impl Palette {
     }
 
     fn update_hits(&mut self, cx: &mut Context<Self>) {
+        let text = self.input.read(cx).text();
+        if let Some(target) = text.strip_prefix(':') {
+            // « 12 » ou « 12:5 » ; les numéros comptent à partir de 1.
+            let mut parts = target.trim().splitn(2, ':').map(|part| part.trim().parse::<usize>().ok());
+            let line = parts.next().flatten().filter(|&l| l >= 1 && l <= self.lines);
+            let column = parts.next().map_or(Some(1), |c| c.filter(|&c| c >= 1));
+            self.go_to = Some(line.zip(column).map(|(l, c)| (l - 1, c - 1)));
+            self.search = Task::ready(());
+            self.searching = false;
+            return self.show(false, Vec::new(), cx);
+        }
+        self.go_to = None;
         let (commands, query) = self.query(cx);
         if commands {
             let mut query = Query::new(&query);
@@ -226,7 +248,11 @@ impl Palette {
     }
 
     fn confirm_selected(&mut self, cx: &mut Context<Self>) {
-        if self.searching {
+        if let Some(go_to) = self.go_to {
+            if let Some((line, column)) = go_to {
+                cx.emit(PaletteEvent::GoToLine(line, column));
+            }
+        } else if self.searching {
             self.confirm_when_ready = true;
         } else {
             self.confirm(self.selected, cx);
@@ -290,6 +316,9 @@ impl Palette {
 impl Palette {
     /// Lignes affichées : nom de commande ou chemin, « > » devant la sélection.
     pub(crate) fn debug_rows(&self) -> Vec<String> {
+        if let Some(go_to) = self.go_to {
+            return vec![go_to.map_or("?".into(), |(line, column)| format!(":{}:{}", line + 1, column + 1))];
+        }
         self.hits
             .iter()
             .enumerate()
@@ -342,12 +371,19 @@ fn highlighted(text: SharedString, positions: &[usize], offset: usize) -> Styled
 impl Render for Palette {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let rows = self.hits.len();
-        let empty = match (self.showing_commands, &self.root, &self.files) {
+        let go_to = self.go_to.map(|target| -> SharedString {
+            match target {
+                Some((line, _)) => format!("Entrée : aller à la ligne {}", line + 1).into(),
+                None => format!("Tapez un numéro de ligne entre 1 et {}, et éventuellement :colonne", self.lines).into(),
+            }
+        });
+        let empty: Option<SharedString> = match (self.showing_commands, &self.root, &self.files) {
+            _ if go_to.is_some() => go_to,
             _ if rows > 0 => None,
-            (true, _, _) => Some("Aucune commande"),
-            (false, None, _) => Some("Aucun dossier ouvert : tapez > pour les commandes"),
-            (false, Some(_), None) => Some("Lecture des fichiers…"),
-            (false, Some(_), Some(_)) => Some("Aucun fichier"),
+            (true, _, _) => Some("Aucune commande".into()),
+            (false, None, _) => Some("Aucun dossier ouvert : tapez > pour les commandes, : pour une ligne".into()),
+            (false, Some(_), None) => Some("Lecture des fichiers…".into()),
+            (false, Some(_), Some(_)) => Some("Aucun fichier".into()),
         };
         let page = VISIBLE_ROWS as isize - 1;
         // Fond transparent : un clic hors de la palette la ferme.

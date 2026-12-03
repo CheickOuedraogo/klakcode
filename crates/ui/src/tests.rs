@@ -465,3 +465,54 @@ fn replace_with_regex_groups(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("ctrl-alt-enter");
     assert_eq!(active_text(&workspace, cx), "1:a; 22:b;");
 }
+
+#[gpui::test]
+fn line_editing_keys(cx: &mut TestAppContext) {
+    let folder = Folder::new("lines");
+    let file = folder.0.join("src/lib.rs");
+    fs::write(&file, "").unwrap();
+    let (workspace, cx) = setup(cx, vec![file]);
+    // Entrée garde l'indentation, et en ajoute une après « { ».
+    cx.simulate_input("fn f() {");
+    cx.simulate_keystrokes("enter");
+    cx.simulate_input("a();");
+    cx.simulate_keystrokes("enter");
+    cx.simulate_input("b();");
+    assert_eq!(active_text(&workspace, cx), "fn f() {\n    a();\n    b();");
+
+    // Ctrl+/ commente, Alt+↑ monte la ligne, Alt+Maj+↓ la duplique.
+    cx.simulate_keystrokes("ctrl-/");
+    assert_eq!(active_text(&workspace, cx), "fn f() {\n    a();\n    // b();");
+    cx.simulate_keystrokes("alt-up");
+    assert_eq!(active_text(&workspace, cx), "fn f() {\n    // b();\n    a();");
+    cx.simulate_keystrokes("alt-shift-down");
+    assert_eq!(active_text(&workspace, cx), "fn f() {\n    // b();\n    // b();\n    a();");
+    // Ctrl+Maj+K supprime ; Maj+Tab désindente.
+    cx.simulate_keystrokes("ctrl-shift-k shift-tab");
+    assert_eq!(active_text(&workspace, cx), "fn f() {\n    // b();\na();");
+    // Une annulation par opération.
+    cx.simulate_keystrokes("ctrl-z ctrl-z");
+    assert_eq!(active_text(&workspace, cx), "fn f() {\n    // b();\n    // b();\n    a();");
+
+    // Tab sur plusieurs lignes : elles sont indentées, rien n'est remplacé.
+    cx.simulate_keystrokes("ctrl-a tab");
+    assert_eq!(active_text(&workspace, cx), "    fn f() {\n        // b();\n        // b();\n        a();");
+}
+
+#[gpui::test]
+fn go_to_line_from_the_palette(cx: &mut TestAppContext) {
+    let folder = Folder::new("goto");
+    let file = folder.0.join("notes.txt");
+    fs::write(&file, "un\ndeux\ntrois\n").unwrap();
+    let (workspace, cx) = setup(cx, vec![file]);
+    cx.simulate_keystrokes("ctrl-g");
+    cx.simulate_input("9");
+    assert_eq!(palette(&workspace, cx).unwrap(), ["?"]);
+    cx.simulate_keystrokes("backspace");
+    cx.simulate_input("3:2");
+    assert_eq!(palette(&workspace, cx).unwrap(), [":3:2"]);
+    cx.simulate_keystrokes("enter");
+    assert_eq!(palette(&workspace, cx), None);
+    cx.simulate_input("X");
+    assert_eq!(active_text(&workspace, cx), "un\ndeux\ntXrois\n");
+}

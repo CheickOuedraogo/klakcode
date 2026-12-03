@@ -31,6 +31,11 @@ impl LanguageId {
         })
     }
 
+    /// Préfixe d'un commentaire de ligne.
+    pub fn line_comment(self) -> &'static str {
+        "//"
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Self::Rust => "Rust",

@@ -27,6 +27,11 @@ dossier personnel.
 | Alt+C · Alt+W · Alt+R | Respecter la casse · mot entier · expression régulière |
 | Ctrl+← / → · Ctrl+Retour / Suppr | Mot précédent / suivant · effacer un mot (Option sur macOS) |
 | Double clic · triple clic | Sélectionner le mot · la ligne |
+| Tab · Maj+Tab | Indenter · désindenter (sur plusieurs lignes sélectionnées) |
+| Ctrl+/ | Commenter ou décommenter les lignes |
+| Alt+↑ / ↓ · Alt+Maj+↑ / ↓ | Déplacer · dupliquer les lignes |
+| Ctrl+Maj+K | Supprimer les lignes |
+| Ctrl+G | Aller à la ligne (`:ligne` ou `:ligne:colonne` dans la palette) |
 | Ctrl+O · Ctrl+N · Ctrl+W | Ouvrir un fichier · nouvel onglet · fermer l'onglet |
 
 Sur macOS, Cmd remplace Ctrl, et Cmd+Alt+F ouvre le remplacement ; Cmd+G et Cmd+Maj+G passent d'une occurrence à

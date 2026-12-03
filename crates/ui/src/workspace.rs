@@ -16,7 +16,7 @@ actions!(
     workspace,
     [
         NewTab, OpenFile, OpenFolder, CloseTab, NextTab, PreviousTab, ToggleExplorer,
-        FocusExplorer, CommandPalette, QuickOpen, FindInFiles
+        FocusExplorer, CommandPalette, QuickOpen, FindInFiles, GoToLine
     ]
 );
 
@@ -32,6 +32,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("secondary-shift-p", CommandPalette, context),
         KeyBinding::new("f1", CommandPalette, context),
         KeyBinding::new("secondary-p", QuickOpen, context),
+        KeyBinding::new("ctrl-g", GoToLine, context),
         KeyBinding::new("secondary-w", CloseTab, context),
         KeyBinding::new("ctrl-tab", NextTab, context),
         KeyBinding::new("ctrl-shift-tab", PreviousTab, context),
@@ -45,6 +46,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
             (Box::new(OpenFile), "Fichier : Ouvrir un fichier…"),
             (Box::new(OpenFolder), "Fichier : Ouvrir un dossier…"),
             (Box::new(QuickOpen), "Aller : Fichier…"),
+            (Box::new(GoToLine), "Aller : Ligne…"),
             (Box::new(CloseTab), "Affichage : Fermer l'onglet"),
             (Box::new(NextTab), "Affichage : Onglet suivant"),
             (Box::new(PreviousTab), "Affichage : Onglet précédent"),
@@ -259,7 +261,8 @@ impl Workspace {
         let previous = window.focused(cx);
         let root = self.explorer.read(cx).root().map(Path::to_owned);
         let cached = self.files.clone().filter(|(dir, _)| Some(dir) == root.as_ref()).map(|(_, files)| files);
-        let palette = cx.new(|cx| Palette::new(text, commands, root, cached, cx));
+        let lines = self.active_editor().read(cx).doc.line_count();
+        let palette = cx.new(|cx| Palette::new(text, commands, root, cached, lines, cx));
         let subscription = cx.subscribe_in(&palette, window, Self::on_palette_event);
         window.focus(&palette.focus_handle(cx));
         self.palette = Some((palette, previous, subscription));
@@ -287,6 +290,9 @@ impl Workspace {
             // peut viser l'espace de travail, déjà en cours de mise à jour ici.
             PaletteEvent::Run(action) => window.dispatch_action(action.boxed_clone(), cx),
             PaletteEvent::Open(path) => self.open(path.clone(), window, cx),
+            &PaletteEvent::GoToLine(line, column) => {
+                self.active_editor().update(cx, |editor, cx| editor.go_to(line, column, cx));
+            }
             PaletteEvent::Dismiss | PaletteEvent::Listed(..) => {}
         }
         cx.notify();
@@ -592,6 +598,7 @@ impl Render for Workspace {
                 this.open_palette(">", window, cx)
             }))
             .on_action(cx.listener(|this, _: &QuickOpen, window, cx| this.open_palette("", window, cx)))
+            .on_action(cx.listener(|this, _: &GoToLine, window, cx| this.open_palette(":", window, cx)))
             .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
                 this.close_tab(this.active, window, cx)
             }))

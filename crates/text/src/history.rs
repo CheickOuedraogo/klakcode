@@ -74,6 +74,15 @@ impl History {
         self.undo.push(Edit { start: range.start, removed, inserted, before, after, id });
     }
 
+    /// Corrige la sélection que « Rétablir » remettra pour la dernière
+    /// modification, et en fait une étape à part.
+    pub fn set_after(&mut self, after: (usize, usize)) {
+        if let Some(last) = self.undo.last_mut() {
+            last.after = after;
+        }
+        self.can_merge = false;
+    }
+
     pub fn pop_undo(&mut self) -> Option<Edit> {
         self.can_merge = false;
         self.undo.pop()

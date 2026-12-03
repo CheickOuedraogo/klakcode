@@ -3,6 +3,7 @@
 
 mod display;
 mod history;
+pub mod lines;
 mod save;
 pub mod search;
 pub use display::{DisplayLine, MAX_LINE_BYTES};
