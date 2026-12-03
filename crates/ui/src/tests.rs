@@ -1,0 +1,139 @@
+//! Interface pilotée au clavier sur la plateforme de test de GPUI.
+
+use crate::{Workspace, workspace::real_path};
+use gpui::{Entity, TestAppContext, VisualTestContext};
+use std::{fs, path::PathBuf};
+
+/// Dossier temporaire supprimé à la fin du test.
+struct Folder(PathBuf);
+
+impl Folder {
+    fn new(name: &str) -> Self {
+        let path = std::env::temp_dir().join(format!("klakcode-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&path);
+        for dir in ["src/ui", "docs", ".git"] {
+            fs::create_dir_all(path.join(dir)).unwrap();
+        }
+        for file in ["src/main.rs", "src/ui/mod.rs", "docs/note2.md", "docs/note10.md", "README.md"] {
+            fs::write(path.join(file), file).unwrap();
+        }
+        Self(real_path(&path))
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn setup(cx: &mut TestAppContext, paths: Vec<PathBuf>) -> (Entity<Workspace>, &mut VisualTestContext) {
+    cx.update(crate::bind_keys);
+    let (workspace, cx) = cx.add_window_view(|window, cx| Workspace::new(paths, window, cx));
+    cx.run_until_parked();
+    (workspace, cx)
+}
+
+/// Lignes de l'explorateur, indentées, avec « > » devant la sélection.
+fn rows(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<String> {
+    workspace.update(cx, |workspace, cx| workspace.explorer_rows(cx))
+}
+
+fn tabs(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<Option<PathBuf>> {
+    workspace.update(cx, |workspace, cx| workspace.tab_paths(cx))
+}
+
+#[gpui::test]
+fn keyboard_navigation_opens_a_file(cx: &mut TestAppContext) {
+    let folder = Folder::new("nav");
+    let (workspace, cx) = setup(cx, vec![folder.0.clone()]);
+    assert_eq!(rows(&workspace, cx), ["docs", "src", "README.md"]);
+
+    cx.simulate_keystrokes("ctrl-shift-e down down right");
+    assert_eq!(rows(&workspace, cx), ["docs", "> src", "  ui", "  main.rs", "README.md"]);
+
+    // Droite sur un dossier ouvert : premier enfant. Gauche : retour au parent.
+    cx.simulate_keystrokes("right left left");
+    assert_eq!(rows(&workspace, cx), ["docs", "> src", "README.md"]);
+
+    cx.simulate_keystrokes("right down down enter");
+    assert_eq!(tabs(&workspace, cx), [Some(folder.0.join("src/main.rs"))]);
+    // Le focus est passé à l'éditeur : « down » n'agit plus sur l'arbre.
+    cx.simulate_keystrokes("down");
+    assert_eq!(rows(&workspace, cx), ["docs", "src", "  ui", "  > main.rs", "README.md"]);
+}
+
+#[gpui::test]
+fn opened_file_is_revealed(cx: &mut TestAppContext) {
+    let folder = Folder::new("reveal");
+    let file = folder.0.join("src/ui/mod.rs");
+    let (workspace, cx) = setup(cx, vec![folder.0.clone(), file.clone()]);
+    assert_eq!(tabs(&workspace, cx), [Some(file)]);
+    assert_eq!(rows(&workspace, cx), ["docs", "src", "  ui", "    > mod.rs", "  main.rs", "README.md"]);
+}
+
+#[gpui::test]
+fn natural_order_and_hidden_names(cx: &mut TestAppContext) {
+    let folder = Folder::new("order");
+    let (workspace, cx) = setup(cx, vec![folder.0.clone()]);
+    cx.simulate_keystrokes("ctrl-shift-e down enter");
+    assert_eq!(rows(&workspace, cx), ["> docs", "  note2.md", "  note10.md", "src", "README.md"]);
+}
+
+#[gpui::test]
+fn refresh_sees_new_files(cx: &mut TestAppContext) {
+    let folder = Folder::new("refresh");
+    let (workspace, cx) = setup(cx, vec![folder.0.clone()]);
+    fs::write(folder.0.join("nouveau.rs"), "").unwrap();
+    fs::remove_dir_all(folder.0.join("docs")).unwrap();
+    workspace.update(cx, |workspace, cx| workspace.refresh_explorer(cx));
+    cx.run_until_parked();
+    assert_eq!(rows(&workspace, cx), ["src", "nouveau.rs", "README.md"]);
+}
+
+#[gpui::test]
+fn escape_and_toggle(cx: &mut TestAppContext) {
+    let folder = Folder::new("toggle");
+    let (workspace, cx) = setup(cx, vec![folder.0.clone()]);
+    // Échap rend la main à l'éditeur : la frappe suivante est du texte.
+    cx.simulate_keystrokes("ctrl-shift-e escape");
+    cx.simulate_input("x");
+    let typed = workspace.update(cx, |workspace, cx| workspace.active_editor().read(cx).is_dirty());
+    assert!(typed);
+
+    cx.simulate_keystrokes("ctrl-b");
+    assert!(!workspace.read_with(cx, |workspace, _| workspace.explorer_visible()));
+    cx.simulate_keystrokes("ctrl-shift-e");
+    assert!(workspace.read_with(cx, |workspace, _| workspace.explorer_visible()));
+}
+
+#[gpui::test]
+fn open_folder_replaces_the_root(cx: &mut TestAppContext) {
+    let folder = Folder::new("root");
+    let file = folder.0.join("src/ui/mod.rs");
+    let (workspace, cx) = setup(cx, vec![file]);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_folder(folder.0.join("src"), window, cx)
+    });
+    cx.run_until_parked();
+    // L'onglet actif reste montré dans le nouveau dossier.
+    assert_eq!(rows(&workspace, cx), ["ui", "  > mod.rs", "main.rs"]);
+}
+
+#[gpui::test]
+fn disk_changes_update_the_tree(cx: &mut TestAppContext) {
+    let folder = Folder::new("watch");
+    let (workspace, cx) = setup(cx, vec![folder.0.clone()]);
+    cx.simulate_keystrokes("ctrl-shift-e down down right");
+    fs::write(folder.0.join("src/lib.rs"), "").unwrap();
+    fs::rename(folder.0.join("README.md"), folder.0.join("LISEZMOI.md")).unwrap();
+    // Les événements arrivent d'un autre fil, puis l'attente de regroupement.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let expected = ["docs", "> src", "  ui", "  lib.rs", "  main.rs", "LISEZMOI.md"];
+    while rows(&workspace, cx) != expected && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        cx.executor().advance_clock(std::time::Duration::from_millis(100));
+        cx.run_until_parked();
+    }
+    assert_eq!(rows(&workspace, cx), expected);
+}

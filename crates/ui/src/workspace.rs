@@ -1,20 +1,27 @@
 use crate::{
     editor::{CloseAnswer, Editor},
+    explorer::{Explorer, ExplorerEvent},
     theme,
 };
 use gpui::{
-    App, ClickEvent, Context, Entity, Focusable, KeyBinding, MouseButton, PathPromptOptions,
-    ScrollHandle, SharedString, Window, actions, div, prelude::*, px,
+    AnyView, App, ClickEvent, Context, Entity, Focusable, KeyBinding, MouseButton, PathPromptOptions,
+    ScrollHandle, SharedString, StyleRefinement, Subscription, Window, actions, div, prelude::*, px,
 };
 use std::path::{Path, PathBuf};
 
-actions!(workspace, [NewTab, OpenFile, CloseTab, NextTab, PreviousTab]);
+actions!(
+    workspace,
+    [NewTab, OpenFile, OpenFolder, CloseTab, NextTab, PreviousTab, ToggleExplorer, FocusExplorer]
+);
 
 pub(crate) fn bind_keys(cx: &mut App) {
     let context = Some("Workspace");
     cx.bind_keys([
         KeyBinding::new("secondary-n", NewTab, context),
         KeyBinding::new("secondary-o", OpenFile, context),
+        KeyBinding::new("secondary-k secondary-o", OpenFolder, context),
+        KeyBinding::new("secondary-b", ToggleExplorer, context),
+        KeyBinding::new("secondary-shift-e", FocusExplorer, context),
         KeyBinding::new("secondary-w", CloseTab, context),
         KeyBinding::new("ctrl-tab", NextTab, context),
         KeyBinding::new("ctrl-shift-tab", PreviousTab, context),
@@ -30,18 +37,125 @@ pub struct Workspace {
     tab_scroll: ScrollHandle,
     /// Une confirmation de fermeture est en cours.
     closing: bool,
+    explorer: Entity<Explorer>,
+    show_explorer: bool,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl Workspace {
+    /// Un dossier parmi `paths` devient la racine de l'explorateur ; sinon le
+    /// dossier courant, sauf s'il s'agit du dossier personnel.
     pub fn new(paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let mut this =
-            Self { tabs: Vec::new(), active: 0, tab_scroll: ScrollHandle::new(), closing: false };
+        let explorer = cx.new(Explorer::new);
+        let subscriptions = vec![
+            cx.subscribe_in(&explorer, window, Self::on_explorer_event),
+            // Revenir dans la fenêtre : des fichiers ont pu changer ailleurs.
+            cx.observe_window_activation(window, |this, window, cx| {
+                if window.is_window_active() {
+                    this.explorer.update(cx, |explorer, cx| explorer.refresh(cx));
+                }
+            }),
+        ];
+        let mut this = Self {
+            tabs: Vec::new(),
+            active: 0,
+            tab_scroll: ScrollHandle::new(),
+            closing: false,
+            explorer,
+            show_explorer: true,
+            _subscriptions: subscriptions,
+        };
+        let (dirs, files): (Vec<_>, Vec<_>) = paths.into_iter().partition(|path| path.is_dir());
+        let root = dirs.into_iter().next().or_else(|| {
+            let current = std::env::current_dir().ok()?;
+            (Some(&current) != std::env::home_dir().as_ref() && current.parent().is_some())
+                .then_some(current)
+        });
+        if let Some(root) = root {
+            this.explorer.update(cx, |explorer, cx| explorer.set_root(root, cx));
+        }
         this.add(None, window, cx);
-        for path in paths {
+        for path in files {
             this.open(path, window, cx);
         }
         this.activate(0, window, cx);
         this
+    }
+
+    fn on_explorer_event(
+        &mut self,
+        _: &Entity<Explorer>,
+        event: &ExplorerEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            ExplorerEvent::Open(path) => self.open(path.clone(), window, cx),
+            ExplorerEvent::Dismiss => self.activate(self.active, window, cx),
+            ExplorerEvent::OpenFolder => self.pick_folder(&OpenFolder, window, cx),
+        }
+    }
+
+    fn pick_folder(&mut self, _: &OpenFolder, window: &mut Window, cx: &mut Context<Self>) {
+        let answer = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: None,
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(mut paths))) = answer.await else { return };
+            let Some(root) = paths.pop() else { return };
+            this.update_in(cx, |this, window, cx| this.open_folder(root, window, cx)).ok();
+        })
+        .detach();
+    }
+
+    pub(crate) fn open_folder(&mut self, root: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_explorer = true;
+        self.explorer.update(cx, |explorer, cx| explorer.set_root(root, cx));
+        window.focus(&self.explorer.focus_handle(cx));
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn explorer_rows(&self, cx: &App) -> Vec<String> {
+        self.explorer.read(cx).debug_rows()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn tab_paths(&self, cx: &App) -> Vec<Option<PathBuf>> {
+        self.tabs.iter().map(|tab| tab.read(cx).path().map(Path::to_owned)).collect()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn refresh_explorer(&self, cx: &mut App) {
+        self.explorer.update(cx, |explorer, cx| explorer.refresh(cx));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn explorer_visible(&self) -> bool {
+        self.show_explorer
+    }
+
+    fn toggle_explorer(&mut self, _: &ToggleExplorer, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_explorer = !self.show_explorer;
+        if !self.show_explorer && self.explorer.focus_handle(cx).contains_focused(window, cx) {
+            self.activate(self.active, window, cx);
+        }
+        cx.notify();
+    }
+
+    fn focus_explorer(&mut self, _: &FocusExplorer, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_explorer = true;
+        window.focus(&self.explorer.focus_handle(cx));
+        cx.notify();
+    }
+
+    /// L'explorateur suit l'onglet actif, y compris après « Enregistrer sous ».
+    fn sync_explorer(&self, cx: &mut Context<Self>) {
+        let path = self.active_editor().read(cx).path().map(Path::to_owned);
+        self.explorer.update(cx, |explorer, cx| explorer.reveal(path.as_deref(), cx));
     }
 
     pub fn active_editor(&self) -> &Entity<Editor> {
@@ -51,7 +165,11 @@ impl Workspace {
     fn add(&mut self, path: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         let editor = cx.new(|cx| Editor::new(path, cx));
         // Le point « modifié » et le nom viennent de l'éditeur.
-        cx.observe(&editor, |_, _, cx| cx.notify()).detach();
+        cx.observe(&editor, |this, _, cx| {
+            this.sync_explorer(cx);
+            cx.notify()
+        })
+        .detach();
         self.tabs.push(editor);
         self.activate(self.tabs.len() - 1, window, cx);
     }
@@ -60,6 +178,7 @@ impl Workspace {
         self.active = index;
         self.tab_scroll.scroll_to_item(index);
         window.focus(&self.tabs[index].focus_handle(cx));
+        self.sync_explorer(cx);
         cx.notify();
     }
 
@@ -240,7 +359,7 @@ impl Workspace {
 }
 
 /// Chemin absolu et sans lien, même si le fichier n'existe pas encore.
-fn real_path(path: &Path) -> PathBuf {
+pub(crate) fn real_path(path: &Path) -> PathBuf {
     path.canonicalize()
         .or_else(|_| std::path::absolute(path))
         .unwrap_or_else(|_| path.to_owned())
@@ -249,21 +368,12 @@ fn real_path(path: &Path) -> PathBuf {
 impl Render for Workspace {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tabs: Vec<_> = (0..self.tabs.len()).map(|i| self.render_tab(i, cx)).collect();
-        div()
-            .key_context("Workspace")
-            .size_full()
+        let main = div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
             .flex()
             .flex_col()
-            .bg(theme::background())
-            .on_action(cx.listener(|this, _: &NewTab, window, cx| this.add(None, window, cx)))
-            .on_action(cx.listener(Self::pick_files))
-            .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
-                this.close_tab(this.active, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &NextTab, window, cx| this.cycle(1, window, cx)))
-            .on_action(cx.listener(|this, _: &PreviousTab, window, cx| {
-                this.cycle(this.tabs.len() - 1, window, cx)
-            }))
             .child(
                 div()
                     .id("tabs")
@@ -277,6 +387,39 @@ impl Render for Workspace {
                     .track_scroll(&self.tab_scroll)
                     .children(tabs),
             )
-            .child(div().flex_1().min_h_0().w_full().child(self.active_editor().clone()))
+            .child(div().flex_1().min_h_0().w_full().child(self.active_editor().clone()));
+        div()
+            .key_context("Workspace")
+            .size_full()
+            .flex()
+            .bg(theme::background())
+            .on_action(cx.listener(|this, _: &NewTab, window, cx| this.add(None, window, cx)))
+            .on_action(cx.listener(Self::pick_files))
+            .on_action(cx.listener(Self::pick_folder))
+            .on_action(cx.listener(Self::toggle_explorer))
+            .on_action(cx.listener(Self::focus_explorer))
+            .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
+                this.close_tab(this.active, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &NextTab, window, cx| this.cycle(1, window, cx)))
+            .on_action(cx.listener(|this, _: &PreviousTab, window, cx| {
+                this.cycle(this.tabs.len() - 1, window, cx)
+            }))
+            .when(self.show_explorer, |root| {
+                root.child(
+                    div()
+                        .flex_none()
+                        .w(px(240.))
+                        .h_full()
+                        .border_r_1()
+                        .border_color(theme::border())
+                        // En cache : une frappe dans l'éditeur ne le redessine pas.
+                        .child(
+                            AnyView::from(self.explorer.clone())
+                                .cached(StyleRefinement::default().size_full()),
+                        ),
+                )
+            })
+            .child(main)
     }
 }

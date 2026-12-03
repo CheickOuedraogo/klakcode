@@ -1,16 +1,29 @@
 # KlakCode
 
 IDE natif en Rust (GPUI), en développement. Édition, annulation et enregistrement
-de fichiers en onglets ; l'explorateur, la palette et la recherche restent à faire.
+de fichiers en onglets, explorateur de fichiers ; la palette et la recherche restent à faire.
 
 ```sh
-cargo run --release -- chemin/du/fichier
+cargo run --release -- [dossier] [fichiers…]
 cargo run --release -- --bench [fichier]   # latence, démarrage, mémoire
-cargo test -p text
+cargo test -p text -p project -p ui
 ```
 
+Sans dossier en argument, l'explorateur s'ouvre sur le dossier courant, sauf le
+dossier personnel.
+
+| Raccourci | Action |
+|---|---|
+| Ctrl+B | Afficher ou masquer l'explorateur |
+| Ctrl+Maj+E | Aller dans l'explorateur (Échap pour revenir à l'éditeur) |
+| Ctrl+K puis Ctrl+O | Ouvrir un dossier |
+| Ctrl+O · Ctrl+N · Ctrl+W | Ouvrir un fichier · nouvel onglet · fermer l'onglet |
+
+Sur macOS, Cmd remplace Ctrl.
+
 - `crates/text` : texte, curseur, sélection (sans interface)
-- `crates/ui` : éditeur et rendu GPUI
+- `crates/project` : arbre des fichiers et surveillance du disque (sans interface)
+- `crates/ui` : éditeur, explorateur et rendu GPUI
 - `crates/app` : fenêtre et démarrage
 
 `Cargo.lock` part du verrou publié avec GPUI 0.2.2. Un `cargo update` complet casse la

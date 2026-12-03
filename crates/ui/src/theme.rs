@@ -21,13 +21,18 @@ pub fn selection() -> Rgba {
 pub fn cursor() -> Rgba {
     rgb(0x7aa8ff)
 }
-#[cfg(any(target_os = "linux", target_os = "freebsd"))]
 pub fn accent() -> Rgba {
     rgb(0x2f5fb3)
 }
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 pub fn veil() -> Rgba {
     rgba(0x000000aa)
+}
+pub fn sidebar_text() -> Rgba {
+    rgb(0xa0a6b1)
+}
+pub fn border() -> Rgba {
+    rgb(0x23262d)
 }
 pub fn status() -> Rgba {
     rgb(0x111317)
