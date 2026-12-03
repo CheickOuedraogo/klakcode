@@ -13,6 +13,7 @@ actions!(app, [Quit]);
 
 fn main() {
     let started = Instant::now();
+    gpui::startup_trace("main");
     let mut bench = false;
     let mut paths = Vec::new();
     for arg in std::env::args_os().skip(1) {

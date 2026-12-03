@@ -309,3 +309,21 @@ pub struct GpuSpecs {
     /// Further information about the driver, as reported by Vulkan.
     pub driver_info: String,
 }
+
+/// Avec la variable `KLAK_TRACE`, affiche les étapes du démarrage sur stderr.
+#[doc(hidden)]
+pub fn startup_trace(label: &str) {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let start = *START.get_or_init(std::time::Instant::now);
+    if *ENABLED.get_or_init(|| std::env::var_os("KLAK_TRACE").is_some()) {
+        eprintln!("[{:>7.1} ms] {label}", start.elapsed().as_secs_f64() * 1000.);
+    }
+}
+
+/// Auto-test de l'index des polices (Linux).
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+#[doc(hidden)]
+pub fn font_index_self_test() -> Result<(), String> {
+    platform::font_index_self_test()
+}

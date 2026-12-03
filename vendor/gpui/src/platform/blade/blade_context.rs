@@ -21,6 +21,7 @@ impl BladeContext {
                 None
             }
         };
+        crate::startup_trace("gpu : début");
         let gpu = Arc::new(
             unsafe {
                 gpu::Context::init(gpu::ContextDesc {
@@ -32,6 +33,7 @@ impl BladeContext {
             }
             .map_err(|e| anyhow::anyhow!("{e:?}"))?,
         );
+        crate::startup_trace("gpu : prêt");
         Ok(Self { gpu })
     }
 }

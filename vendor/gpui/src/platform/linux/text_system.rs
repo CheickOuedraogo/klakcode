@@ -3,6 +3,10 @@ use crate::{
     GlyphId, LineLayout, Pixels, PlatformTextSystem, Point, RenderGlyphParams, SUBPIXEL_VARIANTS_X,
     SUBPIXEL_VARIANTS_Y, ShapedGlyph, ShapedRun, SharedString, Size, point, size,
 };
+#[path = "font_index.rs"]
+mod font_index;
+pub(crate) use font_index::self_test as font_index_self_test;
+
 use anyhow::{Context as _, Ok, Result};
 use collections::HashMap;
 use cosmic_text::{
@@ -52,8 +56,13 @@ struct LoadedFont {
 
 impl CosmicTextSystem {
     pub(crate) fn new() -> Self {
-        // todo(linux) make font loading non-blocking
-        let mut font_system = FontSystem::new();
+        let mut db = font_index::system_fonts();
+        // Valeurs par défaut de `FontSystem::new`.
+        db.set_monospace_family("Noto Sans Mono");
+        db.set_sans_serif_family("Open Sans");
+        db.set_serif_family("DejaVu Serif");
+        let locale = sys_locale::get_locale().unwrap_or_else(|| "en-US".into());
+        let mut font_system = FontSystem::new_with_locale_and_db(locale, db);
 
         Self(RwLock::new(CosmicTextSystemState {
             font_system,
