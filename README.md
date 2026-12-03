@@ -1,13 +1,14 @@
 # KlakCode
 
 IDE natif en Rust (GPUI), en développement. Édition, annulation et enregistrement
-de fichiers en onglets, explorateur de fichiers, palette de commandes et ouverture
-rapide ; la recherche reste à faire.
+de fichiers en onglets, explorateur de fichiers, palette de commandes, ouverture
+rapide et coloration syntaxique (Rust, TypeScript, TSX, JavaScript) ; la recherche
+reste à faire.
 
 ```sh
 cargo run --release -- [dossier] [fichiers…]
 cargo run --release -- --bench [fichier]   # latence, démarrage, mémoire
-cargo test -p text -p project -p ui
+cargo test -p text -p project -p syntax -p ui
 ```
 
 Sans dossier en argument, l'explorateur s'ouvre sur le dossier courant, sauf le
@@ -27,6 +28,7 @@ Sur macOS, Cmd remplace Ctrl.
 - `crates/text` : texte, curseur, sélection (sans interface)
 - `crates/project` : arbre des fichiers, surveillance du disque, liste des fichiers
   et recherche floue (sans interface)
+- `crates/syntax` : coloration avec Tree-sitter, analyse incrémentale (sans interface)
 - `crates/ui` : éditeur, explorateur et rendu GPUI
 - `crates/app` : fenêtre et démarrage
 

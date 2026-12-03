@@ -220,3 +220,33 @@ fn enter_before_results_opens_the_best_match(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("enter");
     assert_eq!(tabs(&workspace, cx), [Some(folder.0.join("src/main.rs"))]);
 }
+
+#[gpui::test]
+fn rust_files_are_colored_and_follow_edits(cx: &mut TestAppContext) {
+    use syntax::Highlight;
+    let folder = Folder::new("colors");
+    let file = folder.0.join("src/lib.rs");
+    fs::write(&file, "fn main() {}\n").unwrap();
+    let (workspace, cx) = setup(cx, vec![file]);
+    let colors = workspace.update(cx, |workspace, cx| workspace.active_colors(cx));
+    assert!(colors.contains(&("fn".into(), Highlight::Keyword)), "{colors:?}");
+    assert!(colors.contains(&("main".into(), Highlight::Function)), "{colors:?}");
+
+    // Un commentaire tapé en tête : tout le reste de la ligne devient commentaire.
+    cx.simulate_keystrokes("ctrl-home");
+    cx.simulate_input("// ");
+    let colors = workspace.update(cx, |workspace, cx| workspace.active_colors(cx));
+    assert_eq!(colors, [("// fn main() {}".into(), Highlight::Comment)]);
+
+    cx.simulate_keystrokes("ctrl-z");
+    let colors = workspace.update(cx, |workspace, cx| workspace.active_colors(cx));
+    assert!(colors.contains(&("fn".into(), Highlight::Keyword)), "{colors:?}");
+}
+
+#[gpui::test]
+fn plain_text_is_not_colored(cx: &mut TestAppContext) {
+    let folder = Folder::new("plain");
+    let (workspace, cx) = setup(cx, vec![folder.0.join("README.md")]);
+    let colors = workspace.update(cx, |workspace, cx| workspace.active_colors(cx));
+    assert!(colors.is_empty());
+}

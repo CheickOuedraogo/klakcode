@@ -167,6 +167,20 @@ impl Workspace {
         }
     }
 
+    /// Texte coloré de l'onglet actif, morceau par morceau.
+    #[cfg(test)]
+    pub(crate) fn active_colors(&self, cx: &App) -> Vec<(String, syntax::Highlight)> {
+        let editor = self.active_editor().read(cx);
+        let Some(h) = &editor.highlighter else { return Vec::new() };
+        let Some(tree) = &h.tree else { return Vec::new() };
+        let rope = editor.doc.rope();
+        h.grammar
+            .highlights(tree, rope, 0..rope.len_bytes())
+            .into_iter()
+            .map(|(range, kind)| (rope.byte_slice(range).to_string(), kind))
+            .collect()
+    }
+
     /// `None` si la palette est fermée.
     #[cfg(test)]
     pub(crate) fn palette_rows(&self, cx: &App) -> Option<Vec<String>> {

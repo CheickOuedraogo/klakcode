@@ -112,6 +112,7 @@ pub struct Editor {
     /// Faux pendant un chargement ou après un échec d'ouverture.
     editable: bool,
     selecting: bool,
+    pub(crate) highlighter: Option<crate::highlighter::Highlighter>,
 }
 
 impl Editor {
@@ -132,6 +133,7 @@ impl Editor {
             message: None,
             editable: true,
             selecting: false,
+            highlighter: None,
         };
         if let Some(path) = path {
             this.load(path, cx);
@@ -158,6 +160,7 @@ impl Editor {
                 match result {
                     Ok((doc, modified)) => {
                         this.doc = doc;
+                        this.detect_language(true, cx);
                         this.modified = modified;
                         this.message = None;
                         this.editable = true;
@@ -189,6 +192,7 @@ impl Editor {
         self.latency.input();
         self.message = None;
         self.doc.replace(range, text);
+        self.text_changed(cx);
         self.reveal_cursor = true;
         cx.notify();
     }
@@ -210,6 +214,7 @@ impl Editor {
 
     fn undo(&mut self, _: &Undo, _: &mut Window, cx: &mut Context<Self>) {
         if self.doc.undo() {
+            self.text_changed(cx);
             self.reveal_cursor = true;
             cx.notify();
         }
@@ -217,6 +222,7 @@ impl Editor {
 
     fn redo(&mut self, _: &Redo, _: &mut Window, cx: &mut Context<Self>) {
         if self.doc.redo() {
+            self.text_changed(cx);
             self.reveal_cursor = true;
             cx.notify();
         }
@@ -294,11 +300,13 @@ impl Editor {
             })
             .await;
         let modified = result.map_err(text)?;
-        this.update(cx, |this, _| {
+        this.update(cx, |this, cx| {
             this.doc.mark_saved(&snapshot);
             this.modified = modified;
             this.title = path.display().to_string().into();
             this.path = Some(path);
+            // « Enregistrer sous » a pu changer l'extension.
+            this.detect_language(false, cx);
         })
         .map_err(text)?;
         Ok(true)
@@ -545,7 +553,8 @@ impl Render for Editor {
         let status = self.message.clone().unwrap_or_else(|| {
             let text = self.doc.slice(self.doc.line_start(line)..self.doc.head());
             let column = text.chars().count() + 1;
-            format!("{} lignes · {}:{}", self.doc.line_count(), line + 1, column).into()
+            let language = self.highlighter.as_ref().map_or("Texte", |h| h.language.name());
+            format!("{language} · {} lignes · {}:{}", self.doc.line_count(), line + 1, column).into()
         });
 
         macro_rules! motions {

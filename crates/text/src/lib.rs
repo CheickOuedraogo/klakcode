@@ -4,7 +4,8 @@
 mod display;
 mod history;
 mod save;
-pub use display::DisplayLine;
+pub use display::{DisplayLine, MAX_LINE_BYTES};
+pub use ropey;
 pub use save::Snapshot;
 
 use history::{Edit, History};
@@ -22,6 +23,20 @@ pub struct Document {
     /// Texte en cours de composition (accents, IME).
     pub marked: Option<Range<usize>>,
     history: History,
+    /// Modifications pas encore lues par `take_changes`.
+    changes: Vec<Change>,
+}
+
+/// Une modification du texte, en octets et en (ligne, colonne en octets) :
+/// ce qu'il faut à un analyseur incrémental comme Tree-sitter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Change {
+    pub start: usize,
+    pub old_end: usize,
+    pub new_end: usize,
+    pub start_point: (usize, usize),
+    pub old_end_point: (usize, usize),
+    pub new_end_point: (usize, usize),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -121,10 +136,41 @@ impl Document {
     }
 
     fn splice(&mut self, range: Range<usize>, text: &str) {
+        let start_point = self.point(range.start);
+        let old_end_point = self.point(range.end);
         let start = self.rope.byte_to_char(range.start);
         let end = self.rope.byte_to_char(range.end);
         self.rope.remove(start..end);
         self.rope.insert(start, text);
+        let new_end = range.start + text.len();
+        // Personne ne lit les modifications : ne pas les accumuler sans fin.
+        if self.changes.len() >= 10_000 {
+            self.changes.clear();
+        }
+        self.changes.push(Change {
+            start: range.start,
+            old_end: range.end,
+            new_end,
+            start_point,
+            old_end_point,
+            new_end_point: self.point(new_end),
+        });
+    }
+
+    /// (ligne, colonne en octets) d'un offset.
+    pub fn point(&self, offset: usize) -> (usize, usize) {
+        let line = self.rope.byte_to_line(offset);
+        (line, offset - self.rope.line_to_byte(line))
+    }
+
+    /// Modifications depuis le dernier appel, dans l'ordre.
+    pub fn take_changes(&mut self) -> Vec<Change> {
+        std::mem::take(&mut self.changes)
+    }
+
+    /// Le texte lui-même, à copier (en temps constant) pour une tâche de fond.
+    pub fn rope(&self) -> &Rope {
+        &self.rope
     }
 
     pub fn undo(&mut self) -> bool {
@@ -451,5 +497,35 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "b");
         assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o755);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn changes_carry_points_for_undo_too() {
+        let mut doc = Document::from_text("ab\ncd");
+        doc.replace(4..5, "x\ny");
+        doc.undo();
+        let changes = doc.take_changes();
+        assert_eq!(
+            changes,
+            [
+                Change {
+                    start: 4,
+                    old_end: 5,
+                    new_end: 7,
+                    start_point: (1, 1),
+                    old_end_point: (1, 2),
+                    new_end_point: (2, 1),
+                },
+                Change {
+                    start: 4,
+                    old_end: 7,
+                    new_end: 5,
+                    start_point: (1, 1),
+                    old_end_point: (2, 1),
+                    new_end_point: (1, 2),
+                },
+            ]
+        );
+        assert!(doc.take_changes().is_empty());
     }
 }

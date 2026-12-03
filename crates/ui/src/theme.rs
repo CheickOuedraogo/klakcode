@@ -1,4 +1,5 @@
 use gpui::{App, Pixels, Rgba, SharedString, px, rgb, rgba};
+use syntax::Highlight;
 
 pub const FONT_SIZE: Pixels = px(15.);
 pub const LINE_HEIGHT: Pixels = px(24.);
@@ -56,4 +57,19 @@ pub fn mono_font(cx: &App) -> SharedString {
         .find(|name| installed.iter().any(|font| font == name))
         .unwrap_or("monospace")
         .into()
+}
+
+/// Couleurs de la coloration syntaxique, proches de One Dark.
+pub fn highlight(kind: Highlight) -> Rgba {
+    rgb(match kind {
+        Highlight::Comment => 0x7f848e,
+        Highlight::String => 0x98c379,
+        Highlight::Escape | Highlight::Operator | Highlight::Macro => 0x56b6c2,
+        Highlight::Number | Highlight::Constant | Highlight::Attribute => 0xd19a66,
+        Highlight::Keyword | Highlight::Label => 0xc678dd,
+        Highlight::Function => 0x61afef,
+        Highlight::Type => 0xe5c07b,
+        Highlight::Property | Highlight::Builtin => 0xe06c75,
+        Highlight::Punctuation => 0xa0a6b1,
+    })
 }

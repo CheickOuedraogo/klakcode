@@ -7,6 +7,7 @@ publish.workspace = true
 
 [dependencies]
 project = { path = "../project" }
+syntax = { path = "../syntax" }
 text = { path = "../text" }
 gpui = "=0.2.2"
 async-channel = "2"

@@ -14,3 +14,6 @@ les modifications suivantes sont visibles dans l'historique git :
 - `src/gpui.rs`, `src/platform/blade/blade_context.rs`, `src/window.rs` :
   `startup_trace`, qui affiche les étapes du démarrage si `KLAK_TRACE` est défini,
   et `font_index_self_test`, appelé par `crates/ui/tests/font_index.rs`.
+- `src/text_system.rs` (`layout_line`) : la police d'une passe identique à celle de
+  la passe précédente n'est pas recherchée à nouveau. Une ligne colorée compte une
+  passe par couleur, presque toujours dans la même police.
