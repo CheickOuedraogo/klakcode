@@ -63,6 +63,20 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("secondary-y", Redo, context),
         KeyBinding::new("secondary-s", Save, context),
     ]);
+    crate::commands::register(
+        cx,
+        [
+            (Box::new(Save) as Box<dyn gpui::Action>, "Fichier : Enregistrer"),
+            (Box::new(Undo), "Édition : Annuler"),
+            (Box::new(Redo), "Édition : Rétablir"),
+            (Box::new(Cut), "Édition : Couper"),
+            (Box::new(Copy), "Édition : Copier"),
+            (Box::new(Paste), "Édition : Coller"),
+            (Box::new(SelectAll), "Sélection : Tout sélectionner"),
+            (Box::new(DocStart), "Aller : Début du fichier"),
+            (Box::new(DocEnd), "Aller : Fin du fichier"),
+        ],
+    );
     #[cfg(target_os = "macos")]
     cx.bind_keys([
         KeyBinding::new("cmd-left", LineStart, context),

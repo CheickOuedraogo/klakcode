@@ -1,17 +1,22 @@
 use crate::{
     editor::{CloseAnswer, Editor},
+    commands,
     explorer::{Explorer, ExplorerEvent},
+    palette::{Command, Files, Palette, PaletteEvent},
     theme,
 };
 use gpui::{
-    AnyView, App, ClickEvent, Context, Entity, Focusable, KeyBinding, MouseButton, PathPromptOptions,
+    AnyView, App, ClickEvent, Context, Entity, FocusHandle, Focusable, KeyBinding, MouseButton, PathPromptOptions,
     ScrollHandle, SharedString, StyleRefinement, Subscription, Window, actions, div, prelude::*, px,
 };
 use std::path::{Path, PathBuf};
 
 actions!(
     workspace,
-    [NewTab, OpenFile, OpenFolder, CloseTab, NextTab, PreviousTab, ToggleExplorer, FocusExplorer]
+    [
+        NewTab, OpenFile, OpenFolder, CloseTab, NextTab, PreviousTab, ToggleExplorer,
+        FocusExplorer, CommandPalette, QuickOpen
+    ]
 );
 
 pub(crate) fn bind_keys(cx: &mut App) {
@@ -22,12 +27,29 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("secondary-k secondary-o", OpenFolder, context),
         KeyBinding::new("secondary-b", ToggleExplorer, context),
         KeyBinding::new("secondary-shift-e", FocusExplorer, context),
+        KeyBinding::new("secondary-shift-p", CommandPalette, context),
+        KeyBinding::new("f1", CommandPalette, context),
+        KeyBinding::new("secondary-p", QuickOpen, context),
         KeyBinding::new("secondary-w", CloseTab, context),
         KeyBinding::new("ctrl-tab", NextTab, context),
         KeyBinding::new("ctrl-shift-tab", PreviousTab, context),
         KeyBinding::new("ctrl-pagedown", NextTab, context),
         KeyBinding::new("ctrl-pageup", PreviousTab, context),
     ]);
+    commands::register(
+        cx,
+        [
+            (Box::new(NewTab) as Box<dyn gpui::Action>, "Fichier : Nouvel onglet"),
+            (Box::new(OpenFile), "Fichier : Ouvrir un fichier…"),
+            (Box::new(OpenFolder), "Fichier : Ouvrir un dossier…"),
+            (Box::new(QuickOpen), "Aller : Fichier…"),
+            (Box::new(CloseTab), "Affichage : Fermer l'onglet"),
+            (Box::new(NextTab), "Affichage : Onglet suivant"),
+            (Box::new(PreviousTab), "Affichage : Onglet précédent"),
+            (Box::new(ToggleExplorer), "Affichage : Afficher ou masquer l'explorateur"),
+            (Box::new(FocusExplorer), "Affichage : Aller dans l'explorateur"),
+        ],
+    );
 }
 
 pub struct Workspace {
@@ -39,6 +61,9 @@ pub struct Workspace {
     closing: bool,
     explorer: Entity<Explorer>,
     show_explorer: bool,
+    palette: Option<(Entity<Palette>, Option<FocusHandle>, Subscription)>,
+    /// Fichiers du dossier, gardés d'une ouverture de la palette à l'autre.
+    files: Option<(PathBuf, Files)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -63,6 +88,8 @@ impl Workspace {
             closing: false,
             explorer,
             show_explorer: true,
+            palette: None,
+            files: None,
             _subscriptions: subscriptions,
         };
         let (dirs, files): (Vec<_>, Vec<_>) = paths.into_iter().partition(|path| path.is_dir());
@@ -134,8 +161,75 @@ impl Workspace {
     }
 
     #[cfg(test)]
+    pub(crate) fn type_in_palette(&mut self, text: &str, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some((palette, _, _)) = &self.palette {
+            palette.update(cx, |palette, cx| palette.set_text(text, cx));
+        }
+    }
+
+    /// `None` si la palette est fermée.
+    #[cfg(test)]
+    pub(crate) fn palette_rows(&self, cx: &App) -> Option<Vec<String>> {
+        Some(self.palette.as_ref()?.0.read(cx).debug_rows())
+    }
+
+    #[cfg(test)]
     pub(crate) fn explorer_visible(&self) -> bool {
         self.show_explorer
+    }
+
+    /// Ouvre la palette, ou change son texte si elle l'est déjà.
+    fn open_palette(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((palette, _, _)) = &self.palette {
+            palette.update(cx, |palette, cx| palette.set_text(text, cx));
+            return;
+        }
+        // Commandes utilisables là où était le focus, avec leur raccourci.
+        let commands = window
+            .available_actions(cx)
+            .into_iter()
+            .filter_map(|action| {
+                let label = commands::label(&*action, cx)?;
+                let binding = window
+                    .highest_precedence_binding_for_action(&*action)
+                    .map(|binding| commands::format_binding(&binding));
+                Some(Command { label, binding, action })
+            })
+            .collect();
+        let previous = window.focused(cx);
+        let root = self.explorer.read(cx).root().map(Path::to_owned);
+        let cached = self.files.clone().filter(|(dir, _)| Some(dir) == root.as_ref()).map(|(_, files)| files);
+        let palette = cx.new(|cx| Palette::new(text, commands, root, cached, cx));
+        let subscription = cx.subscribe_in(&palette, window, Self::on_palette_event);
+        window.focus(&palette.focus_handle(cx));
+        self.palette = Some((palette, previous, subscription));
+        cx.notify();
+    }
+
+    fn on_palette_event(
+        &mut self,
+        _: &Entity<Palette>,
+        event: &PaletteEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let PaletteEvent::Listed(root, files) = event {
+            self.files = Some((root.clone(), files.clone()));
+            return;
+        }
+        let Some((_, previous, _)) = self.palette.take() else { return };
+        match previous {
+            Some(previous) => window.focus(&previous),
+            None => self.activate(self.active, window, cx),
+        }
+        match event {
+            // Différé, vers l'élément qui vient de retrouver le focus : la commande
+            // peut viser l'espace de travail, déjà en cours de mise à jour ici.
+            PaletteEvent::Run(action) => window.dispatch_action(action.boxed_clone(), cx),
+            PaletteEvent::Open(path) => self.open(path.clone(), window, cx),
+            PaletteEvent::Dismiss | PaletteEvent::Listed(..) => {}
+        }
+        cx.notify();
     }
 
     fn toggle_explorer(&mut self, _: &ToggleExplorer, window: &mut Window, cx: &mut Context<Self>) {
@@ -390,6 +484,7 @@ impl Render for Workspace {
             .child(div().flex_1().min_h_0().w_full().child(self.active_editor().clone()));
         div()
             .key_context("Workspace")
+            .relative()
             .size_full()
             .flex()
             .bg(theme::background())
@@ -398,6 +493,10 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::pick_folder))
             .on_action(cx.listener(Self::toggle_explorer))
             .on_action(cx.listener(Self::focus_explorer))
+            .on_action(cx.listener(|this, _: &CommandPalette, window, cx| {
+                this.open_palette(">", window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &QuickOpen, window, cx| this.open_palette("", window, cx)))
             .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
                 this.close_tab(this.active, window, cx)
             }))
@@ -421,5 +520,6 @@ impl Render for Workspace {
                 )
             })
             .child(main)
+            .when_some(self.palette.as_ref(), |root, (palette, _, _)| root.child(palette.clone()))
     }
 }

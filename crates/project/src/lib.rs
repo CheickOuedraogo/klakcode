@@ -1,8 +1,12 @@
 //! Arbre des fichiers d'un dossier, chargé à la demande. Sans interface :
 //! l'explorateur lit les dossiers en tâche de fond et donne le résultat ici.
 
+mod files;
+mod fuzzy;
 mod watch;
 
+pub use files::{MAX_FILES, list_files};
+pub use fuzzy::{Match, Query};
 pub use watch::DirWatcher;
 
 use std::{

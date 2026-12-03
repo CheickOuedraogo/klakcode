@@ -1,7 +1,8 @@
 # KlakCode
 
 IDE natif en Rust (GPUI), en développement. Édition, annulation et enregistrement
-de fichiers en onglets, explorateur de fichiers ; la palette et la recherche restent à faire.
+de fichiers en onglets, explorateur de fichiers, palette de commandes et ouverture
+rapide ; la recherche reste à faire.
 
 ```sh
 cargo run --release -- [dossier] [fichiers…]
@@ -14,6 +15,8 @@ dossier personnel.
 
 | Raccourci | Action |
 |---|---|
+| Ctrl+Maj+P ou F1 | Palette de commandes |
+| Ctrl+P | Ouvrir un fichier du dossier par son nom (taper `>` passe aux commandes) |
 | Ctrl+B | Afficher ou masquer l'explorateur |
 | Ctrl+Maj+E | Aller dans l'explorateur (Échap pour revenir à l'éditeur) |
 | Ctrl+K puis Ctrl+O | Ouvrir un dossier |
@@ -22,7 +25,8 @@ dossier personnel.
 Sur macOS, Cmd remplace Ctrl.
 
 - `crates/text` : texte, curseur, sélection (sans interface)
-- `crates/project` : arbre des fichiers et surveillance du disque (sans interface)
+- `crates/project` : arbre des fichiers, surveillance du disque, liste des fichiers
+  et recherche floue (sans interface)
 - `crates/ui` : éditeur, explorateur et rendu GPUI
 - `crates/app` : fenêtre et démarrage
 

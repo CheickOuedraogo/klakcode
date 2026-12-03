@@ -137,3 +137,86 @@ fn disk_changes_update_the_tree(cx: &mut TestAppContext) {
     }
     assert_eq!(rows(&workspace, cx), expected);
 }
+
+fn palette(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<Vec<String>> {
+    workspace.update(cx, |workspace, cx| workspace.palette_rows(cx))
+}
+
+#[gpui::test]
+fn command_palette_runs_a_command(cx: &mut TestAppContext) {
+    let folder = Folder::new("commands");
+    let (workspace, cx) = setup(cx, vec![folder.0.clone()]);
+    cx.simulate_keystrokes("ctrl-shift-p");
+    let all = palette(&workspace, cx).unwrap();
+    assert!(all.iter().any(|row| row.contains("Fichier : Enregistrer [Ctrl+S]")), "{all:#?}");
+    assert!(all.iter().any(|row| row.contains("Fichier : Ouvrir un dossier… [Ctrl+K Ctrl+O]")), "{all:#?}");
+    // Accents et majuscules ignorés.
+    cx.simulate_input("onglet precedent");
+    assert_eq!(palette(&workspace, cx).unwrap()[0], "> Affichage : Onglet précédent [Ctrl+Pg.Préc]");
+
+    cx.simulate_keystrokes("ctrl-a backspace");
+    cx.simulate_input(">nouvel ong");
+    assert_eq!(palette(&workspace, cx).unwrap(), ["> Fichier : Nouvel onglet [Ctrl+N]"]);
+    cx.simulate_keystrokes("enter");
+    assert_eq!(palette(&workspace, cx), None);
+    assert_eq!(tabs(&workspace, cx).len(), 2);
+}
+
+#[gpui::test]
+fn escape_returns_to_the_editor(cx: &mut TestAppContext) {
+    let folder = Folder::new("escape");
+    let (workspace, cx) = setup(cx, vec![folder.0.clone()]);
+    cx.simulate_keystrokes("ctrl-shift-p");
+    cx.simulate_input("abc");
+    cx.simulate_keystrokes("escape");
+    assert_eq!(palette(&workspace, cx), None);
+    cx.simulate_input("x");
+    let typed = workspace.update(cx, |workspace, cx| workspace.active_editor().read(cx).is_dirty());
+    assert!(typed);
+}
+
+#[gpui::test]
+fn commands_depend_on_focus(cx: &mut TestAppContext) {
+    let folder = Folder::new("context");
+    let (workspace, cx) = setup(cx, vec![folder.0.clone()]);
+    // Depuis l'explorateur, pas de commande d'édition.
+    cx.simulate_keystrokes("ctrl-shift-e ctrl-shift-p");
+    let rows = palette(&workspace, cx).unwrap();
+    assert!(!rows.iter().any(|row| row.contains("Enregistrer")), "{rows:#?}");
+    assert!(rows.iter().any(|row| row.contains("Nouvel onglet")), "{rows:#?}");
+}
+
+#[gpui::test]
+fn quick_open_finds_a_file(cx: &mut TestAppContext) {
+    let folder = Folder::new("quick");
+    let (workspace, cx) = setup(cx, vec![folder.0.clone()]);
+    cx.simulate_keystrokes("ctrl-p");
+    // .git est sauté, les fichiers cachés listés.
+    assert_eq!(
+        palette(&workspace, cx).unwrap(),
+        ["> README.md", "docs/note10.md", "docs/note2.md", "src/main.rs", "src/ui/mod.rs"]
+    );
+    cx.simulate_input("uimod");
+    assert_eq!(palette(&workspace, cx).unwrap(), ["> src/ui/mod.rs"]);
+    cx.simulate_keystrokes("enter");
+    assert_eq!(tabs(&workspace, cx), [Some(folder.0.join("src/ui/mod.rs"))]);
+
+    // « > » passe aux commandes, l'effacer revient aux fichiers.
+    cx.simulate_keystrokes("ctrl-p");
+    cx.simulate_input(">");
+    assert!(palette(&workspace, cx).unwrap().iter().any(|row| row.contains("Nouvel onglet")));
+    cx.simulate_keystrokes("backspace");
+    cx.simulate_keystrokes("down enter");
+    assert_eq!(tabs(&workspace, cx).len(), 2);
+}
+
+#[gpui::test]
+fn enter_before_results_opens_the_best_match(cx: &mut TestAppContext) {
+    let folder = Folder::new("early");
+    let (workspace, cx) = setup(cx, vec![folder.0.clone()]);
+    cx.simulate_keystrokes("ctrl-p");
+    // Frappe et Entrée sans laisser la recherche finir entre les deux.
+    workspace.update_in(cx, |workspace, window, cx| workspace.type_in_palette("main", window, cx));
+    cx.simulate_keystrokes("enter");
+    assert_eq!(tabs(&workspace, cx), [Some(folder.0.join("src/main.rs"))]);
+}

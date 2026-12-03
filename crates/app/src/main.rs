@@ -29,6 +29,7 @@ fn main() {
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
         ui::prompt::install(cx);
         cx.bind_keys([KeyBinding::new("secondary-q", Quit, None)]);
+        ui::register_commands(cx, [(Box::new(Quit) as Box<dyn gpui::Action>, "Fichier : Quitter")]);
         cx.on_window_closed(|cx| {
             if cx.windows().is_empty() {
                 cx.quit();
