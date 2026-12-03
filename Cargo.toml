@@ -15,3 +15,7 @@ debug = false
 
 [profile.release]
 lto = "thin"
+
+# GPUI 0.2.2 modifié : voir vendor/README.md.
+[patch.crates-io]
+gpui = { path = "vendor/gpui" }
