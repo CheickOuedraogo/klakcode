@@ -3,6 +3,7 @@ use crate::{
     commands,
     explorer::{Explorer, ExplorerEvent},
     palette::{Command, Files, Palette, PaletteEvent},
+    search_panel::{SearchEvent, SearchPanel},
     theme,
 };
 use gpui::{
@@ -15,7 +16,7 @@ actions!(
     workspace,
     [
         NewTab, OpenFile, OpenFolder, CloseTab, NextTab, PreviousTab, ToggleExplorer,
-        FocusExplorer, CommandPalette, QuickOpen
+        FocusExplorer, CommandPalette, QuickOpen, FindInFiles
     ]
 );
 
@@ -27,6 +28,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("secondary-k secondary-o", OpenFolder, context),
         KeyBinding::new("secondary-b", ToggleExplorer, context),
         KeyBinding::new("secondary-shift-e", FocusExplorer, context),
+        KeyBinding::new("secondary-shift-f", FindInFiles, context),
         KeyBinding::new("secondary-shift-p", CommandPalette, context),
         KeyBinding::new("f1", CommandPalette, context),
         KeyBinding::new("secondary-p", QuickOpen, context),
@@ -46,8 +48,9 @@ pub(crate) fn bind_keys(cx: &mut App) {
             (Box::new(CloseTab), "Affichage : Fermer l'onglet"),
             (Box::new(NextTab), "Affichage : Onglet suivant"),
             (Box::new(PreviousTab), "Affichage : Onglet précédent"),
-            (Box::new(ToggleExplorer), "Affichage : Afficher ou masquer l'explorateur"),
+            (Box::new(ToggleExplorer), "Affichage : Afficher ou masquer la barre latérale"),
             (Box::new(FocusExplorer), "Affichage : Aller dans l'explorateur"),
+            (Box::new(FindInFiles), "Rechercher : Rechercher dans le dossier"),
         ],
     );
 }
@@ -60,7 +63,10 @@ pub struct Workspace {
     /// Une confirmation de fermeture est en cours.
     closing: bool,
     explorer: Entity<Explorer>,
+    search: Entity<SearchPanel>,
+    /// Barre latérale visible ; elle montre la recherche ou l'explorateur.
     show_explorer: bool,
+    show_search: bool,
     palette: Option<(Entity<Palette>, Option<FocusHandle>, Subscription)>,
     /// Fichiers du dossier, gardés d'une ouverture de la palette à l'autre.
     files: Option<(PathBuf, Files)>,
@@ -72,8 +78,10 @@ impl Workspace {
     /// dossier courant, sauf s'il s'agit du dossier personnel.
     pub fn new(paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let explorer = cx.new(Explorer::new);
+        let search = cx.new(SearchPanel::new);
         let subscriptions = vec![
             cx.subscribe_in(&explorer, window, Self::on_explorer_event),
+            cx.subscribe_in(&search, window, Self::on_search_event),
             // Revenir dans la fenêtre : des fichiers ont pu changer ailleurs.
             cx.observe_window_activation(window, |this, window, cx| {
                 if window.is_window_active() {
@@ -87,7 +95,9 @@ impl Workspace {
             tab_scroll: ScrollHandle::new(),
             closing: false,
             explorer,
+            search,
             show_explorer: true,
+            show_search: false,
             palette: None,
             files: None,
             _subscriptions: subscriptions,
@@ -99,7 +109,8 @@ impl Workspace {
                 .then_some(current)
         });
         if let Some(root) = root {
-            this.explorer.update(cx, |explorer, cx| explorer.set_root(root, cx));
+            this.explorer.update(cx, |explorer, cx| explorer.set_root(root.clone(), cx));
+            this.search.update(cx, |search, cx| search.set_root(Some(root), cx));
         }
         this.add(None, window, cx);
         for path in files {
@@ -140,7 +151,9 @@ impl Workspace {
 
     pub(crate) fn open_folder(&mut self, root: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         self.show_explorer = true;
-        self.explorer.update(cx, |explorer, cx| explorer.set_root(root, cx));
+        self.show_search = false;
+        self.explorer.update(cx, |explorer, cx| explorer.set_root(root.clone(), cx));
+        self.search.update(cx, |search, cx| search.set_root(Some(root), cx));
         window.focus(&self.explorer.focus_handle(cx));
         cx.notify();
     }
@@ -200,6 +213,18 @@ impl Workspace {
             editor.doc.replace(range, text);
             editor.text_changed(cx);
         });
+    }
+
+    #[cfg(test)]
+    pub(crate) fn search_rows(&self, cx: &App) -> Vec<String> {
+        self.search.read(cx).debug_rows()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn active_selection(&self, cx: &App) -> (usize, String) {
+        let editor = self.active_editor().read(cx);
+        let selection = editor.doc.selection();
+        (editor.doc.line_of(selection.start), editor.doc.slice(selection))
     }
 
     /// `None` si la palette est fermée.
@@ -269,7 +294,9 @@ impl Workspace {
 
     fn toggle_explorer(&mut self, _: &ToggleExplorer, window: &mut Window, cx: &mut Context<Self>) {
         self.show_explorer = !self.show_explorer;
-        if !self.show_explorer && self.explorer.focus_handle(cx).contains_focused(window, cx) {
+        let sidebar_focused = self.explorer.focus_handle(cx).contains_focused(window, cx)
+            || self.search.focus_handle(cx).contains_focused(window, cx);
+        if !self.show_explorer && sidebar_focused {
             self.activate(self.active, window, cx);
         }
         cx.notify();
@@ -277,8 +304,40 @@ impl Workspace {
 
     fn focus_explorer(&mut self, _: &FocusExplorer, window: &mut Window, cx: &mut Context<Self>) {
         self.show_explorer = true;
+        self.show_search = false;
         window.focus(&self.explorer.focus_handle(cx));
         cx.notify();
+    }
+
+    /// Ctrl+Maj+F : la recherche prend la barre latérale, avec la sélection de
+    /// l'éditeur comme texte cherché.
+    fn find_in_files(&mut self, _: &FindInFiles, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_explorer = true;
+        self.show_search = true;
+        let editor = self.active_editor().read(cx);
+        let selection = editor.doc.selection();
+        let seed = (!selection.is_empty() && selection.len() <= 500)
+            .then(|| editor.doc.slice(selection))
+            .filter(|text| !text.contains('\n'));
+        self.search.update(cx, |search, cx| search.focus_input(seed, window, cx));
+        cx.notify();
+    }
+
+    fn on_search_event(
+        &mut self,
+        _: &Entity<SearchPanel>,
+        event: &SearchEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            SearchEvent::Open { path, line, range } => {
+                self.open(path.clone(), window, cx);
+                let (line, range) = (*line, range.clone());
+                self.active_editor().update(cx, |editor, cx| editor.select_in_line(line, range, cx));
+            }
+            SearchEvent::Dismiss => self.activate(self.active, window, cx),
+        }
     }
 
     /// L'explorateur suit l'onglet actif, y compris après « Enregistrer sous ».
@@ -528,6 +587,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::pick_folder))
             .on_action(cx.listener(Self::toggle_explorer))
             .on_action(cx.listener(Self::focus_explorer))
+            .on_action(cx.listener(Self::find_in_files))
             .on_action(cx.listener(|this, _: &CommandPalette, window, cx| {
                 this.open_palette(">", window, cx)
             }))
@@ -549,8 +609,12 @@ impl Render for Workspace {
                         .border_color(theme::border())
                         // En cache : une frappe dans l'éditeur ne le redessine pas.
                         .child(
-                            AnyView::from(self.explorer.clone())
-                                .cached(StyleRefinement::default().size_full()),
+                            if self.show_search {
+                                AnyView::from(self.search.clone())
+                            } else {
+                                AnyView::from(self.explorer.clone())
+                            }
+                            .cached(StyleRefinement::default().size_full()),
                         ),
                 )
             })

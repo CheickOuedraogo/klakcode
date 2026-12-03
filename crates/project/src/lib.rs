@@ -3,6 +3,7 @@
 
 mod files;
 mod fuzzy;
+pub mod search;
 mod watch;
 
 pub use files::{MAX_FILES, list_files};

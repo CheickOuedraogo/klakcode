@@ -115,6 +115,8 @@ pub struct Editor {
     selecting: bool,
     pub(crate) highlighter: Option<crate::highlighter::Highlighter>,
     pub(crate) find: Option<crate::find::FindState>,
+    /// Ligne et plage à sélectionner dès la fin du chargement.
+    pending_select: Option<(usize, Range<usize>)>,
 }
 
 impl Editor {
@@ -137,6 +139,7 @@ impl Editor {
             selecting: false,
             highlighter: None,
             find: None,
+            pending_select: None,
         };
         if let Some(path) = path {
             this.load(path, cx);
@@ -168,6 +171,9 @@ impl Editor {
                         this.modified = modified;
                         this.message = None;
                         this.editable = true;
+                        if let Some((line, range)) = this.pending_select.take() {
+                            this.select_in_line(line, range, cx);
+                        }
                     }
                     Err(error) => {
                         this.message = Some(format!("Ouverture impossible : {error}").into());
@@ -178,6 +184,22 @@ impl Editor {
             .ok();
         })
         .detach();
+    }
+
+    /// Sélectionne `range` (octets dans la ligne) sur la ligne `line`, et la
+    /// montre ; après le chargement si le fichier n'est pas encore lu.
+    pub(crate) fn select_in_line(&mut self, line: usize, range: Range<usize>, cx: &mut Context<Self>) {
+        if !self.editable {
+            self.pending_select = Some((line, range));
+            return;
+        }
+        let line = line.min(self.doc.line_count() - 1);
+        let start = self.doc.line_start(line);
+        let end = self.doc.line_end(line);
+        let clamp = |offset: usize| (start + offset).min(end);
+        self.doc.select(clamp(range.start), clamp(range.end));
+        self.reveal_cursor = true;
+        cx.notify();
     }
 
     pub fn is_ready(&self) -> bool {

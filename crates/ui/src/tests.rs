@@ -343,3 +343,60 @@ fn find_with_whole_words_and_regex(cx: &mut TestAppContext) {
     cx.simulate_input("(");
     assert_eq!(find(&workspace, cx).1.unwrap().0, Vec::<String>::new());
 }
+
+fn search_rows(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<String> {
+    cx.executor().advance_clock(std::time::Duration::from_millis(300));
+    cx.run_until_parked();
+    workspace.update(cx, |workspace, cx| workspace.search_rows(cx))
+}
+
+#[gpui::test]
+fn find_in_files_opens_the_match(cx: &mut TestAppContext) {
+    let folder = Folder::new("project-search");
+    fs::write(folder.0.join("src/main.rs"), "fn main() {\n    let cible = 1;\n}\n").unwrap();
+    fs::write(folder.0.join("docs/note2.md"), "Cible ici, cible là\n").unwrap();
+    let (workspace, cx) = setup(cx, vec![folder.0.clone()]);
+
+    cx.simulate_keystrokes("ctrl-shift-f");
+    cx.simulate_input("cible");
+    assert_eq!(
+        search_rows(&workspace, cx),
+        [
+            "3 résultats dans 2 fichiers",
+            "docs/note2.md (2)",
+            "  > 1: Cible ici, cible là",
+            "src/main.rs (1)",
+            "  2: let cible = 1;",
+        ]
+    );
+
+    // Respecter la casse : la majuscule ne compte plus.
+    cx.simulate_keystrokes("alt-c");
+    assert_eq!(search_rows(&workspace, cx)[0], "2 résultats dans 2 fichiers");
+
+    // Flèches puis Entrée : le fichier s'ouvre, l'occurrence sélectionnée.
+    cx.simulate_keystrokes("down down enter");
+    assert_eq!(tabs(&workspace, cx), [Some(folder.0.join("src/main.rs"))]);
+    let selection = workspace.update(cx, |workspace, cx| workspace.active_selection(cx));
+    assert_eq!(selection, (1, "cible".into()));
+
+    // Échap depuis le panneau rend la main à l'éditeur.
+    cx.simulate_keystrokes("ctrl-shift-f escape");
+    cx.simulate_input("x");
+    let dirty = workspace.update(cx, |workspace, cx| workspace.active_editor().read(cx).is_dirty());
+    assert!(dirty);
+}
+
+#[gpui::test]
+fn find_in_files_reports_errors_and_empty_results(cx: &mut TestAppContext) {
+    let folder = Folder::new("project-search-empty");
+    let (workspace, cx) = setup(cx, vec![folder.0.clone()]);
+    cx.simulate_keystrokes("ctrl-shift-f");
+    cx.simulate_input("introuvable");
+    assert_eq!(search_rows(&workspace, cx), ["Aucun résultat"]);
+    cx.simulate_keystrokes("alt-r ctrl-a");
+    cx.simulate_input("(");
+    let rows = search_rows(&workspace, cx);
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0].contains("unclosed"), "{rows:?}");
+}
