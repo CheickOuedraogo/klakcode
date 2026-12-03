@@ -3,7 +3,7 @@
 const TAB_WIDTH: usize = 4;
 
 /// Au-delà, une ligne est tronquée à l'affichage (fichiers minifiés).
-pub(crate) const MAX_LINE_BYTES: usize = 10_000;
+pub const MAX_LINE_BYTES: usize = 10_000;
 
 struct Tab {
     source: usize,

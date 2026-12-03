@@ -4,6 +4,7 @@ mod commands;
 mod editor;
 mod element;
 mod explorer;
+mod highlighter;
 pub mod latency;
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 pub mod prompt;

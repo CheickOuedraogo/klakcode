@@ -44,26 +44,59 @@ fn shape(
     underline: Option<Range<usize>>,
     window: &Window,
 ) -> ShapedLine {
+    shape_colored(text, color, underline, &[], window)
+}
+
+/// `colors` : plages affichées (triées, disjointes) et leur couleur ; le reste
+/// prend `color`. `underline` : composition en cours.
+fn shape_colored(
+    text: SharedString,
+    color: Hsla,
+    underline: Option<Range<usize>>,
+    colors: &[(Range<usize>, Hsla)],
+    window: &Window,
+) -> ShapedLine {
     let style = window.text_style();
-    let run = |len, underlined: bool| TextRun {
-        len,
-        font: style.font(),
-        color,
-        background_color: None,
-        underline: underlined.then_some(UnderlineStyle {
-            color: Some(color),
-            thickness: px(1.),
-            wavy: false,
-        }),
-        strikethrough: None,
-    };
+    let font = style.font();
     let len = text.len();
     let marked = underline.unwrap_or(0..0);
-    let runs: Vec<_> =
-        [run(marked.start, false), run(marked.len(), true), run(len - marked.end, false)]
-            .into_iter()
-            .filter(|run| run.len > 0)
-            .collect();
+    let mut cuts: Vec<usize> = vec![0, len, marked.start.min(len), marked.end.min(len)];
+    for (range, _) in colors {
+        cuts.push(range.start.min(len));
+        cuts.push(range.end.min(len));
+    }
+    cuts.sort_unstable();
+    cuts.dedup();
+    let mut runs: Vec<TextRun> = Vec::with_capacity(cuts.len());
+    let mut next_color = 0;
+    for pair in cuts.windows(2) {
+        let (start, end) = (pair[0], pair[1]);
+        while next_color < colors.len() && colors[next_color].0.end <= start {
+            next_color += 1;
+        }
+        let run_color = colors
+            .get(next_color)
+            .filter(|(range, _)| range.start <= start)
+            .map_or(color, |(_, color)| *color);
+        let underlined = start >= marked.start && end <= marked.end && !marked.is_empty();
+        let run = TextRun {
+            len: end - start,
+            font: font.clone(),
+            color: run_color,
+            background_color: None,
+            underline: underlined.then_some(UnderlineStyle {
+                color: Some(run_color),
+                thickness: px(1.),
+                wavy: false,
+            }),
+            strikethrough: None,
+        };
+        // Deux morceaux identiques à la suite : un seul passage de mise en forme.
+        match runs.last_mut() {
+            Some(last) if *last == TextRun { len: last.len, ..run.clone() } => last.len += run.len,
+            _ => runs.push(run),
+        }
+    }
     window.text_system().shape_line(text, theme::FONT_SIZE, &runs, None)
 }
 
@@ -148,6 +181,21 @@ impl Element for EditorElement {
         let count = (bounds.size.height / line_height).ceil() as usize + 1;
         let last = (first + count).min(doc.line_count());
 
+        // Couleurs de la partie affichée de chaque ligne visible.
+        let windows: Vec<Range<usize>> = (first..last)
+            .map(|line| {
+                let start = doc.line_start(line);
+                start..doc.line_end(line).min(start + text::MAX_LINE_BYTES)
+            })
+            .collect();
+        let mut colors = match &editor.highlighter {
+            Some(h) if h.tree.is_some() => {
+                h.grammar.highlight_windows(h.tree.as_ref().unwrap(), doc.rope(), &windows)
+            }
+            _ => Vec::new(),
+        }
+        .into_iter();                              
+
         let mut rows = Vec::with_capacity(count);
         let mut selections = Vec::new();
         let mut current_line = None;
@@ -158,7 +206,16 @@ impl Element for EditorElement {
             let display = doc.display_line(line);
             let marked = doc.marked.as_ref().and_then(|m| clip(m, start, end, &display));
             let color = window.text_style().color;
-            let shaped = shape(display.text.clone().into(), color, marked, window);
+            let spans: Vec<(Range<usize>, Hsla)> = colors
+                .next()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(range, kind)| {
+                    let range = display.to_display(range.start - start)..display.to_display(range.end - start);
+                    (range, theme::highlight(kind).into())
+                })
+                .collect();
+            let shaped = shape_colored(display.text.clone().into(), color, marked, &spans, window);
 
             if line == head_line {
                 current_line = Some(fill(
