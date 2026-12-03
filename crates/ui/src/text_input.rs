@@ -3,8 +3,9 @@
 
 use crate::{
     editor::{
-        Backspace, Copy, Cut, Delete, Left, LineEnd, LineStart, Paste, Redo, Right, SelectAll,
-        SelectLeft, SelectLineEnd, SelectLineStart, SelectRight, Undo,
+        Backspace, Copy, Cut, Delete, DeleteWordLeft, DeleteWordRight, Left, LineEnd, LineStart, Paste,
+        Redo, Right, SelectAll, SelectLeft, SelectLineEnd, SelectLineStart, SelectRight, SelectWordLeft,
+        SelectWordRight, Undo, WordLeft, WordRight,
     },
     theme,
 };
@@ -39,6 +40,15 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-delete", Cut, context),
         KeyBinding::new("secondary-z", Undo, context),
         KeyBinding::new("secondary-shift-z", Redo, context),
+    ]);
+    let word = if cfg!(target_os = "macos") { "alt" } else { "ctrl" };
+    cx.bind_keys([
+        KeyBinding::new(&format!("{word}-left"), WordLeft, context),
+        KeyBinding::new(&format!("{word}-right"), WordRight, context),
+        KeyBinding::new(&format!("{word}-shift-left"), SelectWordLeft, context),
+        KeyBinding::new(&format!("{word}-shift-right"), SelectWordRight, context),
+        KeyBinding::new(&format!("{word}-backspace"), DeleteWordLeft, context),
+        KeyBinding::new(&format!("{word}-delete"), DeleteWordRight, context),
     ]);
 }
 
@@ -266,6 +276,24 @@ impl Render for TextInput {
             .on_action(cx.listener(|this, _: &Right, _, cx| this.go(Motion::Right, false, cx)))
             .on_action(cx.listener(|this, _: &LineStart, _, cx| this.go(Motion::LineStart, false, cx)))
             .on_action(cx.listener(|this, _: &LineEnd, _, cx| this.go(Motion::LineEnd, false, cx)))
+            .on_action(cx.listener(|this, _: &WordLeft, _, cx| this.go(Motion::WordLeft, false, cx)))
+            .on_action(cx.listener(|this, _: &WordRight, _, cx| this.go(Motion::WordRight, false, cx)))
+            .on_action(cx.listener(|this, _: &SelectWordLeft, _, cx| this.go(Motion::WordLeft, true, cx)))
+            .on_action(cx.listener(|this, _: &SelectWordRight, _, cx| this.go(Motion::WordRight, true, cx)))
+            .on_action(cx.listener(|this, _: &DeleteWordLeft, _, cx| {
+                let mut range = this.doc.selection();
+                if range.is_empty() {
+                    range.start = this.doc.word_left(range.start);
+                }
+                this.edit(range, "", cx);
+            }))
+            .on_action(cx.listener(|this, _: &DeleteWordRight, _, cx| {
+                let mut range = this.doc.selection();
+                if range.is_empty() {
+                    range.end = this.doc.word_right(range.end);
+                }
+                this.edit(range, "", cx);
+            }))
             .on_action(cx.listener(|this, _: &SelectLeft, _, cx| this.go(Motion::Left, true, cx)))
             .on_action(cx.listener(|this, _: &SelectRight, _, cx| this.go(Motion::Right, true, cx)))
             .on_action(cx.listener(|this, _: &SelectLineStart, _, cx| this.go(Motion::LineStart, true, cx)))
