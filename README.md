@@ -2,8 +2,8 @@
 
 IDE natif en Rust (GPUI), en développement. Édition, annulation et enregistrement
 de fichiers en onglets, explorateur de fichiers, palette de commandes, ouverture
-rapide et coloration syntaxique (Rust, TypeScript, TSX, JavaScript) ; la recherche
-reste à faire.
+rapide, coloration syntaxique (Rust, TypeScript, TSX, JavaScript) et recherche
+dans le fichier ; la recherche dans tout le dossier reste à faire.
 
 ```sh
 cargo run --release -- [dossier] [fichiers…]
@@ -21,11 +21,14 @@ dossier personnel.
 | Ctrl+B | Afficher ou masquer l'explorateur |
 | Ctrl+Maj+E | Aller dans l'explorateur (Échap pour revenir à l'éditeur) |
 | Ctrl+K puis Ctrl+O | Ouvrir un dossier |
+| Ctrl+F | Rechercher dans le fichier (Entrée / Maj+Entrée ou F3 / Maj+F3 : suivante / précédente) |
+| Alt+C · Alt+W · Alt+R | Respecter la casse · mot entier · expression régulière |
 | Ctrl+O · Ctrl+N · Ctrl+W | Ouvrir un fichier · nouvel onglet · fermer l'onglet |
 
-Sur macOS, Cmd remplace Ctrl.
+Sur macOS, Cmd remplace Ctrl ; Cmd+G et Cmd+Maj+G passent d'une occurrence à
+l'autre, et les options de recherche sont sur Cmd+Alt+C, W et R.
 
-- `crates/text` : texte, curseur, sélection (sans interface)
+- `crates/text` : texte, curseur, sélection, recherche (sans interface)
 - `crates/project` : arbre des fichiers, surveillance du disque, liste des fichiers
   et recherche floue (sans interface)
 - `crates/syntax` : coloration avec Tree-sitter, analyse incrémentale (sans interface)

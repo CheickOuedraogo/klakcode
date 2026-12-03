@@ -34,6 +34,8 @@ pub(crate) struct Prepaint {
     layout: Layout,
     text_bounds: Bounds<Pixels>,
     current_line: Option<PaintQuad>,
+    /// Occurrences de la recherche, sous la sélection.
+    matches: Vec<PaintQuad>,
     selections: Vec<PaintQuad>,
     cursor: Option<PaintQuad>,
 }
@@ -191,6 +193,7 @@ impl Element for EditorElement {
 
         let mut rows = Vec::with_capacity(count);
         let mut selections = Vec::new();
+        let mut matches = Vec::new();
         let mut current_line = None;
         let mut cursor = None;
         for line in first..last {
@@ -219,6 +222,16 @@ impl Element for EditorElement {
                     Bounds::new(point(x, y), size(CURSOR_WIDTH, line_height)),
                     theme::cursor(),
                 ));
+            }
+            for (found, current) in crate::find::visible_matches(editor.find.as_ref(), start, end) {
+                if let Some(range) = clip(found, start, end, &display) {
+                    let left = shaped.x_for_index(range.start);
+                    let right = shaped.x_for_index(range.end).max(left + px(2.));
+                    matches.push(fill(
+                        Bounds::from_corners(point(text_x + left, y), point(text_x + right, y + line_height)),
+                        if current { theme::find_current() } else { theme::find_match() },
+                    ));
+                }
             }
             if !selection.is_empty()
                 && let Some(range) = clip(&selection, start, end, &display)
@@ -252,6 +265,7 @@ impl Element for EditorElement {
             layout: Layout { bounds, text_x, rows },
             text_bounds,
             current_line,
+            matches,
             selections,
             cursor,
         }
@@ -282,7 +296,7 @@ impl Element for EditorElement {
         });
         let mask = ContentMask { bounds: prepaint.text_bounds };
         window.with_content_mask(Some(mask), |window| {
-            for quad in prepaint.selections.drain(..) {
+            for quad in prepaint.matches.drain(..).chain(prepaint.selections.drain(..)) {
                 window.paint_quad(quad);
             }
             for row in &layout.rows {

@@ -181,6 +181,27 @@ impl Workspace {
             .collect()
     }
 
+    /// Texte sélectionné de l'onglet actif, et, si la barre de recherche est
+    /// ouverte : texte des occurrences, indice de la courante, erreur éventuelle.
+    #[cfg(test)]
+    pub(crate) fn find_state(&self, cx: &App) -> (String, Option<(Vec<String>, Option<usize>)>) {
+        let editor = self.active_editor().read(cx);
+        let selected = editor.doc.slice(editor.doc.selection());
+        let find = editor.find.as_ref().filter(|f| f.visible).map(|f| {
+            (f.matches.iter().map(|m| editor.doc.slice(m.clone())).collect(), f.current)
+        });
+        (selected, find)
+    }
+
+    /// Modifie le texte de l'onglet actif comme une frappe, sans y mettre le focus.
+    #[cfg(test)]
+    pub(crate) fn edit_active(&self, range: std::ops::Range<usize>, text: &str, cx: &mut App) {
+        self.active_editor().update(cx, |editor, cx| {
+            editor.doc.replace(range, text);
+            editor.text_changed(cx);
+        });
+    }
+
     /// `None` si la palette est fermée.
     #[cfg(test)]
     pub(crate) fn palette_rows(&self, cx: &App) -> Option<Vec<String>> {

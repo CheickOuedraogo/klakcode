@@ -1,5 +1,6 @@
 use crate::{
     element::{EditorElement, Layout},
+    find::{ToggleCaseSensitive, ToggleRegex, ToggleWholeWord},
     latency::Latency,
     theme,
 };
@@ -113,6 +114,7 @@ pub struct Editor {
     editable: bool,
     selecting: bool,
     pub(crate) highlighter: Option<crate::highlighter::Highlighter>,
+    pub(crate) find: Option<crate::find::FindState>,
 }
 
 impl Editor {
@@ -134,6 +136,7 @@ impl Editor {
             editable: true,
             selecting: false,
             highlighter: None,
+            find: None,
         };
         if let Some(path) = path {
             this.load(path, cx);
@@ -161,6 +164,7 @@ impl Editor {
                     Ok((doc, modified)) => {
                         this.doc = doc;
                         this.detect_language(true, cx);
+                        this.search(false, cx);
                         this.modified = modified;
                         this.message = None;
                         this.editable = true;
@@ -586,7 +590,18 @@ impl Render for Editor {
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::undo))
             .on_action(cx.listener(Self::redo))
-            .on_action(cx.listener(|this, _: &Save, window, cx| this.save(window, cx).detach()));
+            .on_action(cx.listener(|this, _: &Save, window, cx| this.save(window, cx).detach()))
+            .on_action(cx.listener(Self::open_find))
+            .on_action(cx.listener(Self::close_find))
+            .on_action(cx.listener(Self::find_next))
+            .on_action(cx.listener(Self::find_previous))
+            .on_action(cx.listener(|this, _: &ToggleCaseSensitive, _, cx| {
+                this.toggle_find_option(|o| o.case_sensitive ^= true, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ToggleWholeWord, _, cx| {
+                this.toggle_find_option(|o| o.whole_word ^= true, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ToggleRegex, _, cx| this.toggle_find_option(|o| o.regex ^= true, cx)));
         motions!(root,
             Left => |_: &Self| Motion::Left, false;
             Right => |_: &Self| Motion::Right, false;
@@ -611,16 +626,22 @@ impl Render for Editor {
         )
         .child(
             div()
+                .relative()
                 .flex_1()
                 .min_h_0()
                 .w_full()
-                .cursor(CursorStyle::IBeam)
-                .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
-                .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
-                .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))
-                .on_mouse_move(cx.listener(Self::mouse_move))
-                .on_scroll_wheel(cx.listener(Self::wheel))
-                .child(EditorElement { editor: cx.entity() }),
+                .child(
+                    div()
+                        .size_full()
+                        .cursor(CursorStyle::IBeam)
+                        .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
+                        .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
+                        .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))
+                        .on_mouse_move(cx.listener(Self::mouse_move))
+                        .on_scroll_wheel(cx.listener(Self::wheel))
+                        .child(EditorElement { editor: cx.entity() }),
+                )
+                .children(self.render_find_bar(cx)),
         )
         .child(
             div()

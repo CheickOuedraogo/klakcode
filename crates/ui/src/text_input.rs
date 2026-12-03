@@ -34,6 +34,9 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("secondary-c", Copy, context),
         KeyBinding::new("secondary-x", Cut, context),
         KeyBinding::new("secondary-v", Paste, context),
+        KeyBinding::new("ctrl-insert", Copy, context),
+        KeyBinding::new("shift-insert", Paste, context),
+        KeyBinding::new("shift-delete", Cut, context),
         KeyBinding::new("secondary-z", Undo, context),
         KeyBinding::new("secondary-shift-z", Redo, context),
     ]);
@@ -78,6 +81,11 @@ impl TextInput {
         self.doc = Document::from_text(text);
         self.doc.move_cursor(Motion::End, false);
         cx.emit(InputEvent::Changed);
+        cx.notify();
+    }
+
+    pub fn select_all(&mut self, cx: &mut Context<Self>) {
+        self.doc.select(0, self.doc.len());
         cx.notify();
     }
 
@@ -184,6 +192,10 @@ impl EntityInputHandler for TextInput {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Tab tapée sans raccourci : pas une tabulation dans un champ d'une ligne.
+        if text == "\t" {
+            return;
+        }
         let range = self.input_range(range);
         self.edit(range, text, cx);
     }
@@ -258,10 +270,7 @@ impl Render for TextInput {
             .on_action(cx.listener(|this, _: &SelectRight, _, cx| this.go(Motion::Right, true, cx)))
             .on_action(cx.listener(|this, _: &SelectLineStart, _, cx| this.go(Motion::LineStart, true, cx)))
             .on_action(cx.listener(|this, _: &SelectLineEnd, _, cx| this.go(Motion::LineEnd, true, cx)))
-            .on_action(cx.listener(|this, _: &SelectAll, _, cx| {
-                this.doc.select(0, this.doc.len());
-                cx.notify();
-            }))
+            .on_action(cx.listener(|this, _: &SelectAll, _, cx| this.select_all(cx)))
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::paste))
