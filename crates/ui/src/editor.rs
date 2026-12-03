@@ -1,5 +1,6 @@
 use crate::{
     element::{EditorElement, Layout},
+    find::{ToggleCaseSensitive, ToggleRegex, ToggleWholeWord},
     latency::Latency,
     theme,
 };
@@ -113,6 +114,9 @@ pub struct Editor {
     editable: bool,
     selecting: bool,
     pub(crate) highlighter: Option<crate::highlighter::Highlighter>,
+    pub(crate) find: Option<crate::find::FindState>,
+    /// Ligne et plage à sélectionner dès la fin du chargement.
+    pending_select: Option<(usize, Range<usize>)>,
 }
 
 impl Editor {
@@ -134,6 +138,8 @@ impl Editor {
             editable: true,
             selecting: false,
             highlighter: None,
+            find: None,
+            pending_select: None,
         };
         if let Some(path) = path {
             this.load(path, cx);
@@ -161,9 +167,13 @@ impl Editor {
                     Ok((doc, modified)) => {
                         this.doc = doc;
                         this.detect_language(true, cx);
+                        this.search(false, cx);
                         this.modified = modified;
                         this.message = None;
                         this.editable = true;
+                        if let Some((line, range)) = this.pending_select.take() {
+                            this.select_in_line(line, range, cx);
+                        }
                     }
                     Err(error) => {
                         this.message = Some(format!("Ouverture impossible : {error}").into());
@@ -174,6 +184,22 @@ impl Editor {
             .ok();
         })
         .detach();
+    }
+
+    /// Sélectionne `range` (octets dans la ligne) sur la ligne `line`, et la
+    /// montre ; après le chargement si le fichier n'est pas encore lu.
+    pub(crate) fn select_in_line(&mut self, line: usize, range: Range<usize>, cx: &mut Context<Self>) {
+        if !self.editable {
+            self.pending_select = Some((line, range));
+            return;
+        }
+        let line = line.min(self.doc.line_count() - 1);
+        let start = self.doc.line_start(line);
+        let end = self.doc.line_end(line);
+        let clamp = |offset: usize| (start + offset).min(end);
+        self.doc.select(clamp(range.start), clamp(range.end));
+        self.reveal_cursor = true;
+        cx.notify();
     }
 
     pub fn is_ready(&self) -> bool {
@@ -586,7 +612,18 @@ impl Render for Editor {
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::undo))
             .on_action(cx.listener(Self::redo))
-            .on_action(cx.listener(|this, _: &Save, window, cx| this.save(window, cx).detach()));
+            .on_action(cx.listener(|this, _: &Save, window, cx| this.save(window, cx).detach()))
+            .on_action(cx.listener(Self::open_find))
+            .on_action(cx.listener(Self::close_find))
+            .on_action(cx.listener(Self::find_next))
+            .on_action(cx.listener(Self::find_previous))
+            .on_action(cx.listener(|this, _: &ToggleCaseSensitive, _, cx| {
+                this.toggle_find_option(|o| o.case_sensitive ^= true, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ToggleWholeWord, _, cx| {
+                this.toggle_find_option(|o| o.whole_word ^= true, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ToggleRegex, _, cx| this.toggle_find_option(|o| o.regex ^= true, cx)));
         motions!(root,
             Left => |_: &Self| Motion::Left, false;
             Right => |_: &Self| Motion::Right, false;
@@ -611,16 +648,22 @@ impl Render for Editor {
         )
         .child(
             div()
+                .relative()
                 .flex_1()
                 .min_h_0()
                 .w_full()
-                .cursor(CursorStyle::IBeam)
-                .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
-                .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
-                .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))
-                .on_mouse_move(cx.listener(Self::mouse_move))
-                .on_scroll_wheel(cx.listener(Self::wheel))
-                .child(EditorElement { editor: cx.entity() }),
+                .child(
+                    div()
+                        .size_full()
+                        .cursor(CursorStyle::IBeam)
+                        .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
+                        .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
+                        .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))
+                        .on_mouse_move(cx.listener(Self::mouse_move))
+                        .on_scroll_wheel(cx.listener(Self::wheel))
+                        .child(EditorElement { editor: cx.entity() }),
+                )
+                .children(self.render_find_bar(cx)),
         )
         .child(
             div()

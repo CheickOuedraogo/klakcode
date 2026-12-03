@@ -35,6 +35,16 @@ pub fn sidebar_text() -> Rgba {
 pub fn border() -> Rgba {
     rgb(0x23262d)
 }
+pub fn error() -> Rgba {
+    rgb(0xe06c75)
+}
+/// Occurrences d'une recherche, et celle qui est sélectionnée.
+pub fn find_match() -> Rgba {
+    rgba(0xd19a6633)
+}
+pub fn find_current() -> Rgba {
+    rgba(0xd19a6699)
+}
 pub fn status() -> Rgba {
     rgb(0x111317)
 }

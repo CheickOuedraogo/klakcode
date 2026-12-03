@@ -44,6 +44,7 @@ impl Editor {
     /// Après toute modification du texte.
     pub(crate) fn text_changed(&mut self, cx: &mut Context<Self>) {
         let changes = self.doc.take_changes();
+        self.find_text_changed(&changes, cx);
         let Some(highlighter) = &mut self.highlighter else { return };
         if let Some(tree) = &mut highlighter.tree {
             for change in &changes {

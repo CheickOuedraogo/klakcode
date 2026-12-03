@@ -4,6 +4,7 @@
 mod display;
 mod history;
 mod save;
+pub mod search;
 pub use display::{DisplayLine, MAX_LINE_BYTES};
 pub use ropey;
 pub use save::Snapshot;

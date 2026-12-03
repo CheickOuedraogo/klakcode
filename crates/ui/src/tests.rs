@@ -250,3 +250,153 @@ fn plain_text_is_not_colored(cx: &mut TestAppContext) {
     let colors = workspace.update(cx, |workspace, cx| workspace.active_colors(cx));
     assert!(colors.is_empty());
 }
+
+type FindState = (String, Option<(Vec<String>, Option<usize>)>);
+
+fn find(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> FindState {
+    workspace.update(cx, |workspace, cx| workspace.find_state(cx))
+}
+
+fn found(selected: &str, matches: &[&str], current: Option<usize>) -> FindState {
+    (selected.into(), Some((matches.iter().map(|m| m.to_string()).collect(), current)))
+}
+
+#[gpui::test]
+fn find_moves_between_matches(cx: &mut TestAppContext) {
+    let folder = Folder::new("find");
+    let file = folder.0.join("notes.txt");
+    fs::write(&file, "un deux un\ntrois Un\n").unwrap();
+    let (workspace, cx) = setup(cx, vec![file]);
+
+    cx.simulate_keystrokes("ctrl-f");
+    cx.simulate_input("un");
+    // Sans casse par défaut ; la première après le curseur est sélectionnée.
+    assert_eq!(find(&workspace, cx), found("un", &["un", "un", "Un"], Some(0)));
+    cx.simulate_keystrokes("enter");
+    assert_eq!(find(&workspace, cx).1.unwrap().1, Some(1));
+    cx.simulate_keystrokes("enter enter");
+    assert_eq!(find(&workspace, cx), found("un", &["un", "un", "Un"], Some(0)));
+    // En arrière depuis la première : retour à la dernière.
+    cx.simulate_keystrokes("shift-enter");
+    assert_eq!(find(&workspace, cx), found("Un", &["un", "un", "Un"], Some(2)));
+
+    // Respecter la casse : « Un » ne compte plus.
+    cx.simulate_keystrokes("alt-c");
+    assert_eq!(find(&workspace, cx), found("un", &["un", "un"], Some(0)));
+
+    // Les touches de déplacement restent dans la barre.
+    cx.simulate_keystrokes("tab up down pagedown");
+    let dirty = workspace.update(cx, |workspace, cx| workspace.active_editor().read(cx).is_dirty());
+    assert!(!dirty);
+
+    // Échap ferme la barre et rend le focus au texte, sélection comprise.
+    cx.simulate_keystrokes("escape");
+    assert_eq!(find(&workspace, cx), ("un".into(), None));
+    cx.simulate_input("1");
+    let text = workspace.update(cx, |workspace, cx| {
+        let editor = workspace.active_editor().read(cx);
+        editor.doc.slice(0..editor.doc.len())
+    });
+    assert_eq!(text, "1 deux un\ntrois Un\n");
+
+    // F3 rouvre la barre sur la recherche précédente, après le curseur.
+    cx.simulate_keystrokes("f3");
+    assert_eq!(find(&workspace, cx), found("un", &["un"], Some(0)));
+}
+
+#[gpui::test]
+fn find_starts_from_the_selection_and_follows_edits(cx: &mut TestAppContext) {
+    let folder = Folder::new("find-edit");
+    let file = folder.0.join("notes.txt");
+    fs::write(&file, "alpha beta\nalpha\n").unwrap();
+    let (workspace, cx) = setup(cx, vec![file]);
+
+    cx.simulate_keystrokes("shift-right shift-right shift-right shift-right shift-right ctrl-f");
+    assert_eq!(find(&workspace, cx), found("alpha", &["alpha", "alpha"], Some(0)));
+
+    // Un ajout avant les occurrences les décale tout de suite…
+    workspace.update(cx, |workspace, cx| workspace.edit_active(0..0, "alpha ", cx));
+    assert_eq!(find(&workspace, cx).1.unwrap().0, ["alpha", "alpha"]);
+    // … et la recherche refaite un peu plus tard voit la nouvelle.
+    cx.executor().advance_clock(std::time::Duration::from_millis(200));
+    cx.run_until_parked();
+    assert_eq!(find(&workspace, cx).1.unwrap().0, ["alpha", "alpha", "alpha"]);
+}
+
+#[gpui::test]
+fn find_with_whole_words_and_regex(cx: &mut TestAppContext) {
+    let folder = Folder::new("find-regex");
+    let file = folder.0.join("notes.txt");
+    fs::write(&file, "let lettre = 12;\nlet x = 345;\n").unwrap();
+    let (workspace, cx) = setup(cx, vec![file]);
+
+    cx.simulate_keystrokes("ctrl-f");
+    cx.simulate_input("let");
+    assert_eq!(find(&workspace, cx).1.unwrap().0, ["let", "let", "let"]);
+    cx.simulate_keystrokes("alt-w");
+    assert_eq!(find(&workspace, cx).1.unwrap().0, ["let", "let"]);
+
+    cx.simulate_keystrokes("alt-w alt-r ctrl-a");
+    cx.simulate_input(r"\d+");
+    assert_eq!(find(&workspace, cx).1.unwrap().0, ["12", "345"]);
+    // Expression invalide : aucune occurrence, pas de plantage.
+    cx.simulate_input("(");
+    assert_eq!(find(&workspace, cx).1.unwrap().0, Vec::<String>::new());
+}
+
+fn search_rows(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<String> {
+    cx.executor().advance_clock(std::time::Duration::from_millis(300));
+    cx.run_until_parked();
+    workspace.update(cx, |workspace, cx| workspace.search_rows(cx))
+}
+
+#[gpui::test]
+fn find_in_files_opens_the_match(cx: &mut TestAppContext) {
+    let folder = Folder::new("project-search");
+    fs::write(folder.0.join("src/main.rs"), "fn main() {\n    let cible = 1;\n}\n").unwrap();
+    fs::write(folder.0.join("docs/note2.md"), "Cible ici, cible là\n").unwrap();
+    let (workspace, cx) = setup(cx, vec![folder.0.clone()]);
+
+    cx.simulate_keystrokes("ctrl-shift-f");
+    cx.simulate_input("cible");
+    assert_eq!(
+        search_rows(&workspace, cx),
+        [
+            "3 résultats dans 2 fichiers",
+            "docs/note2.md (2)",
+            "  > 1: Cible ici, cible là",
+            "src/main.rs (1)",
+            "  2: let cible = 1;",
+        ]
+    );
+
+    // Respecter la casse : la majuscule ne compte plus.
+    cx.simulate_keystrokes("alt-c");
+    assert_eq!(search_rows(&workspace, cx)[0], "2 résultats dans 2 fichiers");
+
+    // Flèches puis Entrée : le fichier s'ouvre, l'occurrence sélectionnée.
+    cx.simulate_keystrokes("down down enter");
+    assert_eq!(tabs(&workspace, cx), [Some(folder.0.join("src/main.rs"))]);
+    let selection = workspace.update(cx, |workspace, cx| workspace.active_selection(cx));
+    assert_eq!(selection, (1, "cible".into()));
+
+    // Échap depuis le panneau rend la main à l'éditeur.
+    cx.simulate_keystrokes("ctrl-shift-f escape");
+    cx.simulate_input("x");
+    let dirty = workspace.update(cx, |workspace, cx| workspace.active_editor().read(cx).is_dirty());
+    assert!(dirty);
+}
+
+#[gpui::test]
+fn find_in_files_reports_errors_and_empty_results(cx: &mut TestAppContext) {
+    let folder = Folder::new("project-search-empty");
+    let (workspace, cx) = setup(cx, vec![folder.0.clone()]);
+    cx.simulate_keystrokes("ctrl-shift-f");
+    cx.simulate_input("introuvable");
+    assert_eq!(search_rows(&workspace, cx), ["Aucun résultat"]);
+    cx.simulate_keystrokes("alt-r ctrl-a");
+    cx.simulate_input("(");
+    let rows = search_rows(&workspace, cx);
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0].contains("unclosed"), "{rows:?}");
+}

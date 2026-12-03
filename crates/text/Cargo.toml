@@ -8,4 +8,5 @@ publish.workspace = true
 [dependencies]
 # Sans `unicode_lines` : seul \n termine une ligne, comme dans VS Code.
 ropey = { version = "1.6", default-features = false, features = ["simd"] }
+regex = "1.13"
 unicode-segmentation = "1"
