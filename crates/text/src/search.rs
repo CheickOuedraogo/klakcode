@@ -17,6 +17,8 @@ pub struct SearchOptions {
 #[derive(Clone, Debug)]
 pub struct SearchQuery {
     regex: Regex,
+    /// Le remplacement comprend `$1`, `${nom}` : seulement en mode expression.
+    expand: bool,
 }
 
 impl SearchQuery {
@@ -35,7 +37,7 @@ impl SearchQuery {
             // Une expression démesurée ne doit pas avaler la mémoire.
             .size_limit(1 << 24)
             .build()
-            .map(|regex| Some(Self { regex }))
+            .map(|regex| Some(Self { regex, expand: options.regex }))
             .map_err(|error| match error {
                 regex::Error::Syntax(text) => text.lines().last().unwrap_or("").trim_start_matches("error: ").to_owned(),
                 other => other.to_string(),
@@ -46,6 +48,52 @@ impl SearchQuery {
     /// (`a*` en trouve partout), au plus `MAX_MATCHES`.
     pub fn find_all(&self, text: &str) -> Vec<Range<usize>> {
         self.regex.find_iter(text).filter(|m| !m.is_empty()).map(|m| m.range()).take(MAX_MATCHES).collect()
+    }
+}
+
+impl SearchQuery {
+    /// Texte qui remplace l'occurrence `range` de `text` ; `None` si elle n'y
+    /// est plus.
+    pub fn replacement_at(&self, text: &str, range: Range<usize>, replacement: &str) -> Option<String> {
+        let captures = self.regex.captures_at(text, range.start)?;
+        let found = captures.get(0)?;
+        if found.range() != range {
+            return None;
+        }
+        Some(self.expand(&captures, replacement))
+    }
+
+    /// Remplace toutes les occurrences : la plage touchée (de la première à la
+    /// dernière), son nouveau texte et le nombre de remplacements.
+    pub fn replace_all(&self, text: &str, replacement: &str) -> Option<(Range<usize>, String, usize)> {
+        let mut out = String::new();
+        let mut span: Option<Range<usize>> = None;
+        let mut count = 0;
+        for captures in self.regex.captures_iter(text) {
+            let found = captures.get(0).unwrap();
+            if found.is_empty() {
+                continue;
+            }
+            match &mut span {
+                None => span = Some(found.start()..found.end()),
+                Some(span) => {
+                    out.push_str(&text[span.end..found.start()]);
+                    span.end = found.end();
+                }
+            }
+            out.push_str(&self.expand(&captures, replacement));
+            count += 1;
+        }
+        span.map(|span| (span, out, count))
+    }
+
+    fn expand(&self, captures: &regex::Captures, replacement: &str) -> String {
+        if !self.expand {
+            return replacement.to_owned();
+        }
+        let mut out = String::new();
+        captures.expand(replacement, &mut out);
+        out
     }
 }
 
@@ -96,6 +144,22 @@ mod tests {
         assert_eq!(find("aab", "a*", regex), ["aa"]);
         assert!(SearchQuery::new("(", regex).is_err());
         assert!(SearchQuery::new("", regex).unwrap().is_none());
+    }
+
+    #[test]
+    fn replacements() {
+        let literal = SearchQuery::new("a.", SearchOptions::default()).unwrap().unwrap();
+        // Littéral : « $1 » reste tel quel.
+        assert_eq!(literal.replace_all("xa.ya.z", "$1"), Some((1..6, "$1y$1".into(), 2)));
+        assert_eq!(literal.replacement_at("xa.y", 1..3, "!"), Some("!".into()));
+        assert_eq!(literal.replacement_at("xa.y", 0..2, "!"), None);
+
+        let regex = SearchQuery::new(r"(\w+)=(\d+)", SearchOptions { regex: true, ..Default::default() })
+            .unwrap()
+            .unwrap();
+        assert_eq!(regex.replace_all("a=1, b=22", "$2:$1"), Some((0..9, "1:a, 22:b".into(), 2)));
+        assert_eq!(regex.replacement_at("a=1, b=22", 5..9, "${2}x"), Some("22x".into()));
+        assert_eq!(regex.replace_all("rien", "x"), None);
     }
 
     #[test]

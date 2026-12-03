@@ -1,5 +1,5 @@
-//! Recherche dans le fichier : barre en haut à droite de l'éditeur, occurrences
-//! surlignées, Entrée et F3 pour passer de l'une à l'autre.
+//! Recherche et remplacement dans le fichier : barre en haut à droite de
+//! l'éditeur, occurrences surlignées, Entrée et F3 pour passer de l'une à l'autre.
 
 use crate::{
     editor::Editor,
@@ -16,7 +16,13 @@ use text::{
     search::{MAX_MATCHES, SearchOptions, SearchQuery, shift_ranges},
 };
 
-actions!(find, [Find, FindNext, FindPrevious, CloseFind, ToggleCaseSensitive, ToggleWholeWord, ToggleRegex]);
+actions!(
+    find,
+    [
+        Find, FindNext, FindPrevious, CloseFind, ToggleCaseSensitive, ToggleWholeWord, ToggleRegex, Replace,
+        ReplaceNext, ReplaceAll, SwitchField
+    ]
+);
 
 pub(crate) fn bind_keys(cx: &mut App) {
     let editor = Some("Editor");
@@ -28,9 +34,14 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("escape", CloseFind, editor),
         KeyBinding::new("enter", FindNext, bar),
         KeyBinding::new("shift-enter", FindPrevious, bar),
+        KeyBinding::new("enter", ReplaceNext, Some("ReplaceField")),
+        KeyBinding::new("secondary-alt-enter", ReplaceAll, bar),
+        KeyBinding::new("tab", SwitchField, bar),
+        KeyBinding::new("shift-tab", SwitchField, bar),
     ]);
     #[cfg(target_os = "macos")]
     cx.bind_keys([
+        KeyBinding::new("cmd-alt-f", Replace, editor),
         KeyBinding::new("cmd-g", FindNext, editor),
         KeyBinding::new("cmd-shift-g", FindPrevious, editor),
         KeyBinding::new("cmd-alt-c", ToggleCaseSensitive, editor),
@@ -39,6 +50,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
     ]);
     #[cfg(not(target_os = "macos"))]
     cx.bind_keys([
+        KeyBinding::new("ctrl-h", Replace, editor),
         KeyBinding::new("alt-c", ToggleCaseSensitive, editor),
         KeyBinding::new("alt-w", ToggleWholeWord, editor),
         KeyBinding::new("alt-r", ToggleRegex, editor),
@@ -46,7 +58,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
     // Dans la barre, ces touches ne doivent pas atteindre le texte de l'éditeur.
     cx.bind_keys(
         [
-            "up", "down", "pageup", "pagedown", "shift-up", "shift-down", "shift-pageup", "shift-pagedown", "tab",
+            "up", "down", "pageup", "pagedown", "shift-up", "shift-down", "shift-pageup", "shift-pagedown",
             "secondary-home", "secondary-end", "secondary-shift-home", "secondary-shift-end",
         ]
         .map(|key| KeyBinding::new(key, NoAction, bar)),
@@ -57,6 +69,8 @@ pub(crate) fn bind_keys(cx: &mut App) {
             (Box::new(Find) as Box<dyn gpui::Action>, "Rechercher : Rechercher dans le fichier"),
             (Box::new(FindNext), "Rechercher : Occurrence suivante"),
             (Box::new(FindPrevious), "Rechercher : Occurrence précédente"),
+            (Box::new(Replace), "Rechercher : Remplacer dans le fichier"),
+            (Box::new(ReplaceAll), "Rechercher : Tout remplacer"),
             (Box::new(ToggleCaseSensitive), "Rechercher : Respecter la casse (oui/non)"),
             (Box::new(ToggleWholeWord), "Rechercher : Mot entier (oui/non)"),
             (Box::new(ToggleRegex), "Rechercher : Expression régulière (oui/non)"),
@@ -66,7 +80,12 @@ pub(crate) fn bind_keys(cx: &mut App) {
 
 pub(crate) struct FindState {
     input: Entity<TextInput>,
+    replace_input: Entity<TextInput>,
     pub visible: bool,
+    /// La ligne « Remplacer » est ouverte.
+    pub replacing: bool,
+    /// Après « Tout remplacer » : combien, jusqu'à la prochaine recherche.
+    replaced: Option<usize>,
     pub options: SearchOptions,
     /// Triées ; suivent les modifications du texte en attendant la prochaine recherche.
     pub matches: Vec<Range<usize>>,
@@ -90,6 +109,15 @@ impl FindState {
 impl Editor {
     /// Ctrl+F : ouvre la barre, avec la sélection comme texte cherché.
     pub(crate) fn open_find(&mut self, _: &Find, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_find(false, window, cx);
+    }
+
+    /// Ctrl+H : pareil, avec la ligne « Remplacer ».
+    pub(crate) fn open_replace(&mut self, _: &Replace, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_find(true, window, cx);
+    }
+
+    fn show_find(&mut self, replacing: bool, window: &mut Window, cx: &mut Context<Self>) {
         let selection = self.doc.selection();
         let seed = (!selection.is_empty() && selection.len() <= 500)
             .then(|| self.doc.slice(selection.clone()))
@@ -99,7 +127,10 @@ impl Editor {
             let subscription = cx.subscribe(&input, |this, _, _: &InputEvent, cx| this.search(true, cx));
             FindState {
                 input,
+                replace_input: cx.new(|cx| TextInput::new("Remplacer", cx)),
                 visible: false,
+                replacing: false,
+                replaced: None,
                 options: SearchOptions::default(),
                 matches: Vec::new(),
                 current: None,
@@ -112,15 +143,70 @@ impl Editor {
             }
         });
         find.visible = true;
+        find.replacing = replacing;
         find.origin = selection.start;
         let input = find.input.clone();
+        // Pour remplacer un texte déjà cherché, on va droit au champ « Remplacer ».
+        let target = if replacing && (seed.is_some() || !find.query(cx).is_empty()) {
+            find.replace_input.clone()
+        } else {
+            input.clone()
+        };
         match seed {
             // Le texte change : la recherche part toute seule.
             Some(seed) => input.update(cx, |input, cx| input.set_text(&seed, cx)),
             None => self.search(false, cx),
         }
-        input.update(cx, |input, cx| input.select_all(cx));
-        window.focus(&input.read(cx).focus_handle(cx));
+        target.update(cx, |input, cx| input.select_all(cx));
+        window.focus(&target.read(cx).focus_handle(cx));
+        cx.notify();
+    }
+
+    /// Tab : passe d'un champ de la barre à l'autre.
+    pub(crate) fn switch_field(&mut self, _: &SwitchField, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(find) = self.find.as_ref().filter(|f| f.visible && f.replacing) else { return };
+        let target = if find.input.focus_handle(cx).is_focused(window) {
+            find.replace_input.clone()
+        } else {
+            find.input.clone()
+        };
+        window.focus(&target.focus_handle(cx));
+    }
+
+    fn query(&self, cx: &App) -> Option<SearchQuery> {
+        let find = self.find.as_ref()?;
+        SearchQuery::new(&find.query(cx), find.options).ok().flatten()
+    }
+
+    /// Remplace l'occurrence sélectionnée et passe à la suivante ; sans
+    /// occurrence sélectionnée, va seulement à la suivante.
+    pub(crate) fn replace_next(&mut self, _: &ReplaceNext, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(query), Some(find)) = (self.query(cx), self.find.as_ref()) else { return };
+        let selection = self.doc.selection();
+        let replacement = find.replace_input.read(cx).text();
+        let selected = find.current.is_some_and(|i| find.matches.get(i) == Some(&selection));
+        let new = selected
+            .then(|| query.replacement_at(&self.doc.rope().to_string(), selection.clone(), &replacement))
+            .flatten();
+        let Some(new) = new else { return self.find_step(true, window, cx) };
+        self.edit(selection.clone(), &new, cx);
+        // Les occurrences ont suivi la modification : la suivante est déjà connue.
+        let after = selection.start + new.len();
+        let Some(find) = &self.find else { return };
+        if let Some(index) = find.matches.iter().position(|m| m.start >= after).or((!find.matches.is_empty()).then_some(0)) {
+            self.select_match(index, cx);
+        }
+    }
+
+    /// Tout remplacer, en une seule modification (une seule annulation).
+    pub(crate) fn replace_all(&mut self, _: &ReplaceAll, _: &mut Window, cx: &mut Context<Self>) {
+        let (Some(query), Some(find)) = (self.query(cx), self.find.as_ref()) else { return };
+        let replacement = find.replace_input.read(cx).text();
+        let Some((span, new, count)) = query.replace_all(&self.doc.rope().to_string(), &replacement) else { return };
+        self.edit(span, &new, cx);
+        if let Some(find) = &mut self.find {
+            find.replaced = Some(count);
+        }
         cx.notify();
     }
 
@@ -223,6 +309,9 @@ impl Editor {
         };
         find.error = None;
         find.pending = true;
+        if select {
+            find.replaced = None;
+        }
         let rope = self.doc.rope().clone();
         let search = cx.background_executor().spawn(async move { query.find_all(&rope.to_string()) });
         find.task = cx.spawn(async move |this, cx| {
@@ -273,6 +362,11 @@ impl Editor {
         let has_query = !find.query(cx).is_empty();
         let (status, problem) = match (&find.error, find.current, find.matches.len()) {
             (Some(error), _, _) => (error.clone(), true),
+            (None, _, 0) if find.replaced.is_some() => {
+                let count = find.replaced.unwrap_or(0);
+                let plural = if count > 1 { "s" } else { "" };
+                (format!("{count} remplacement{plural}").into(), false)
+            }
             _ if !has_query => (SharedString::default(), false),
             (None, _, 0) if find.pending => ("…".into(), false),
             (None, _, 0) => ("Aucun résultat".into(), true),
@@ -309,36 +403,23 @@ impl Editor {
                 .hover(|button| button.bg(theme::current_line()))
                 .child(label)
         };
-        Some(
+        let field = |input: &Entity<TextInput>, border| {
             div()
-                .key_context("FindBar")
-                .absolute()
-                .top(px(4.))
-                .right(px(16.))
-                .occlude()
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .w(px(240.))
+                .px_1()
+                .rounded_sm()
+                .bg(theme::background())
+                .border_1()
+                .border_color(border)
+                .text_size(px(13.))
+                .child(input.clone())
+        };
+        let replacing = find.replacing;
+        let search_row = div()
                 .flex()
                 .items_center()
                 .gap_1()
-                .p_1()
-                .bg(theme::status())
-                .border_1()
-                .border_color(theme::border())
-                .rounded_md()
-                .shadow_lg()
-                .text_size(px(12.))
-                .line_height(px(20.))
-                .child(
-                    div()
-                        .w(px(240.))
-                        .px_1()
-                        .rounded_sm()
-                        .bg(theme::background())
-                        .border_1()
-                        .border_color(if problem { theme::error() } else { theme::cursor() })
-                        .text_size(px(13.))
-                        .child(find.input.clone()),
-                )
+                .child(field(&find.input, if problem { theme::error() } else { theme::cursor() }))
                 .child(toggle("find-case", "Aa", options.case_sensitive, |o| o.case_sensitive ^= true))
                 .child(toggle("find-word", "Mot", options.whole_word, |o| o.whole_word ^= true))
                 .child(toggle("find-regex", ".*", options.regex, |o| o.regex ^= true))
@@ -359,7 +440,48 @@ impl Editor {
                 })))
                 .child(button("find-close", "✕").on_click(cx.listener(|this, _, window, cx| {
                     this.close_find(&CloseFind, window, cx)
-                }))),
+                })));
+        let replace_row = replacing.then(|| {
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .child(div().key_context("ReplaceField").child(field(&find.replace_input, theme::border())))
+                .child(button("replace-next", "Remplacer").on_click(cx.listener(|this, _, window, cx| {
+                    this.replace_next(&ReplaceNext, window, cx)
+                })))
+                .child(button("replace-all", "Tout").on_click(cx.listener(|this, _, window, cx| {
+                    this.replace_all(&ReplaceAll, window, cx)
+                })))
+        });
+        Some(
+            div()
+                .key_context("FindBar")
+                .absolute()
+                .top(px(4.))
+                .right(px(16.))
+                .occlude()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .flex()
+                .items_start()
+                .gap_1()
+                .p_1()
+                .bg(theme::status())
+                .border_1()
+                .border_color(theme::border())
+                .rounded_md()
+                .shadow_lg()
+                .text_size(px(12.))
+                .line_height(px(20.))
+                .child(button("find-toggle-replace", if replacing { "▾" } else { "▸" }).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        if let Some(find) = &mut this.find {
+                            find.replacing ^= true;
+                            cx.notify();
+                        }
+                    },
+                )))
+                .child(div().flex().flex_col().gap_1().child(search_row).children(replace_row)),
         )
     }
 }

@@ -222,7 +222,7 @@ impl Editor {
         cx.notify();
     }
 
-    fn edit(&mut self, range: Range<usize>, text: &str, cx: &mut Context<Self>) {
+    pub(crate) fn edit(&mut self, range: Range<usize>, text: &str, cx: &mut Context<Self>) {
         if !self.editable {
             return;
         }
@@ -655,6 +655,10 @@ impl Render for Editor {
             .on_action(cx.listener(Self::close_find))
             .on_action(cx.listener(Self::find_next))
             .on_action(cx.listener(Self::find_previous))
+            .on_action(cx.listener(Self::open_replace))
+            .on_action(cx.listener(Self::replace_next))
+            .on_action(cx.listener(Self::replace_all))
+            .on_action(cx.listener(Self::switch_field))
             .on_action(cx.listener(|this, _: &ToggleCaseSensitive, _, cx| {
                 this.toggle_find_option(|o| o.case_sensitive ^= true, cx)
             }))
