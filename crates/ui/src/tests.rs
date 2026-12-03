@@ -400,3 +400,27 @@ fn find_in_files_reports_errors_and_empty_results(cx: &mut TestAppContext) {
     assert_eq!(rows.len(), 1);
     assert!(rows[0].contains("unclosed"), "{rows:?}");
 }
+
+#[gpui::test]
+fn word_keys_move_select_and_delete(cx: &mut TestAppContext) {
+    let (workspace, cx) = setup(cx, Vec::new());
+    cx.simulate_input("let valeur = calcul(1);");
+    let text = |workspace: &Entity<Workspace>, cx: &mut VisualTestContext| {
+        workspace.update(cx, |workspace, cx| {
+            let editor = workspace.active_editor().read(cx);
+            editor.doc.slice(0..editor.doc.len())
+        })
+    };
+    // Ctrl+Retour efface « ; » puis « (1) » mot par mot.
+    cx.simulate_keystrokes("ctrl-backspace");
+    assert_eq!(text(&workspace, cx), "let valeur = calcul(1");
+    cx.simulate_keystrokes("ctrl-backspace ctrl-backspace");
+    assert_eq!(text(&workspace, cx), "let valeur = calcul");
+    // Ctrl+Maj+← sélectionne le mot précédent ; la frappe le remplace.
+    cx.simulate_keystrokes("ctrl-shift-left");
+    cx.simulate_input("somme");
+    assert_eq!(text(&workspace, cx), "let valeur = somme");
+    // Ctrl+← ← puis Ctrl+Suppr : le mot sous le curseur, depuis son début.
+    cx.simulate_keystrokes("ctrl-left ctrl-left ctrl-left ctrl-delete");
+    assert_eq!(text(&workspace, cx), "let  = somme");
+}

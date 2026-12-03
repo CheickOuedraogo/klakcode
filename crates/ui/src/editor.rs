@@ -19,7 +19,8 @@ actions!(
         Backspace, Delete, Newline, Tab, Left, Right, Up, Down, LineStart, LineEnd, DocStart,
         DocEnd, PageUp, PageDown, SelectLeft, SelectRight, SelectUp, SelectDown, SelectLineStart,
         SelectLineEnd, SelectDocStart, SelectDocEnd, SelectPageUp, SelectPageDown, SelectAll, Copy,
-        Cut, Paste, Undo, Redo, Save,
+        Cut, Paste, Undo, Redo, Save, WordLeft, WordRight, SelectWordLeft, SelectWordRight,
+        DeleteWordLeft, DeleteWordRight,
     ]
 );
 
@@ -63,6 +64,16 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("secondary-shift-z", Redo, context),
         KeyBinding::new("secondary-y", Redo, context),
         KeyBinding::new("secondary-s", Save, context),
+    ]);
+    // Par mots : Ctrl sur Linux et Windows, Option sur macOS.
+    let word = if cfg!(target_os = "macos") { "alt" } else { "ctrl" };
+    cx.bind_keys([
+        KeyBinding::new(&format!("{word}-left"), WordLeft, context),
+        KeyBinding::new(&format!("{word}-right"), WordRight, context),
+        KeyBinding::new(&format!("{word}-shift-left"), SelectWordLeft, context),
+        KeyBinding::new(&format!("{word}-shift-right"), SelectWordRight, context),
+        KeyBinding::new(&format!("{word}-backspace"), DeleteWordLeft, context),
+        KeyBinding::new(&format!("{word}-delete"), DeleteWordRight, context),
     ]);
     crate::commands::register(
         cx,
@@ -396,6 +407,18 @@ impl Editor {
         self.edit(range, "", cx);
     }
 
+    fn delete_word(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let mut range = self.doc.selection();
+        if range.is_empty() {
+            if forward {
+                range.end = self.doc.word_right(range.end);
+            } else {
+                range.start = self.doc.word_left(range.start);
+            }
+        }
+        self.edit(range, "", cx);
+    }
+
     fn select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
         self.doc.select(0, self.doc.len());
         cx.notify();
@@ -423,11 +446,24 @@ impl Editor {
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus_handle);
-        if let Some(offset) = self.offset_at(event.position) {
-            self.selecting = true;
-            self.doc.place_cursor(offset, event.modifiers.shift);
-            cx.notify();
+        let Some(offset) = self.offset_at(event.position) else { return };
+        match event.click_count {
+            // Double clic : le mot ; triple : la ligne, saut de ligne compris.
+            2 => {
+                let word = self.doc.word_range(offset);
+                self.doc.select(word.start, word.end);
+            }
+            3.. => {
+                let line = self.doc.line_of(offset);
+                let end = if line + 1 < self.doc.line_count() { self.doc.line_start(line + 1) } else { self.doc.len() };
+                self.doc.select(self.doc.line_start(line), end);
+            }
+            _ => {
+                self.selecting = true;
+                self.doc.place_cursor(offset, event.modifiers.shift);
+            }
         }
+        cx.notify();
     }
 
     fn mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -606,6 +642,8 @@ impl Render for Editor {
             .on_action(cx.listener(Self::delete))
             .on_action(cx.listener(|this, _: &Newline, _, cx| this.insert(this.doc.newline(), cx)))
             .on_action(cx.listener(|this, _: &Tab, _, cx| this.insert("    ", cx)))
+            .on_action(cx.listener(|this, _: &DeleteWordLeft, _, cx| this.delete_word(false, cx)))
+            .on_action(cx.listener(|this, _: &DeleteWordRight, _, cx| this.delete_word(true, cx)))
             .on_action(cx.listener(Self::select_all))
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::cut))
@@ -627,6 +665,10 @@ impl Render for Editor {
         motions!(root,
             Left => |_: &Self| Motion::Left, false;
             Right => |_: &Self| Motion::Right, false;
+            WordLeft => |_: &Self| Motion::WordLeft, false;
+            WordRight => |_: &Self| Motion::WordRight, false;
+            SelectWordLeft => |_: &Self| Motion::WordLeft, true;
+            SelectWordRight => |_: &Self| Motion::WordRight, true;
             Up => |_: &Self| Motion::Vertical(-1), false;
             Down => |_: &Self| Motion::Vertical(1), false;
             LineStart => |_: &Self| Motion::LineStart, false;

@@ -44,6 +44,9 @@ pub struct Change {
 pub enum Motion {
     Left,
     Right,
+    /// Début du mot précédent, fin du mot suivant.
+    WordLeft,
+    WordRight,
     Vertical(isize),
     LineStart,
     LineEnd,
@@ -239,6 +242,8 @@ impl Document {
             Motion::Right if collapse => selection.end,
             Motion::Left => self.previous_boundary(self.head),
             Motion::Right => self.next_boundary(self.head),
+            Motion::WordLeft => self.word_left(self.head),
+            Motion::WordRight => self.word_right(self.head),
             Motion::LineStart => self.line_start(self.line_of(self.head)),
             Motion::LineEnd => self.line_end(self.line_of(self.head)),
             Motion::Start => 0,
@@ -280,6 +285,53 @@ impl Document {
         offset + text.graphemes(true).next().map_or(0, str::len)
     }
 
+    /// Début du mot (ou de la suite de ponctuation) avant `offset`, espaces
+    /// sautées ; en début de ligne, fin de la ligne précédente.
+    pub fn word_left(&self, offset: usize) -> usize {
+        let line = self.line_of(offset);
+        let start = self.line_start(line);
+        if offset <= start {
+            return self.previous_boundary(offset);
+        }
+        let text = self.slice(start..offset.min(self.line_end(line)));
+        let mut graphemes = text.grapheme_indices(true).rev().skip_while(|(_, g)| class(g) == Class::Space).peekable();
+        let Some(&(_, first)) = graphemes.peek() else { return start };
+        let kind = class(first);
+        graphemes.take_while(|(_, g)| class(g) == kind).last().map_or(start, |(i, _)| start + i)
+    }
+
+    /// Fin du mot (ou de la suite de ponctuation) après `offset`, espaces
+    /// sautées ; en fin de ligne, début de la suivante.
+    pub fn word_right(&self, offset: usize) -> usize {
+        let line = self.line_of(offset);
+        let end = self.line_end(line);
+        if offset >= end {
+            return self.next_boundary(offset);
+        }
+        let text = self.slice(offset..end);
+        let mut graphemes = text.grapheme_indices(true).skip_while(|(_, g)| class(g) == Class::Space).peekable();
+        let Some(&(_, first)) = graphemes.peek() else { return end };
+        let kind = class(first);
+        graphemes.take_while(|(_, g)| class(g) == kind).last().map_or(end, |(i, g)| offset + i + g.len())
+    }
+
+    /// Mot, suite de ponctuation ou d'espaces sous `offset` : la sélection d'un
+    /// double clic.
+    pub fn word_range(&self, offset: usize) -> Range<usize> {
+        let line = self.line_of(offset);
+        let (start, end) = (self.line_start(line), self.line_end(line));
+        let text = self.slice(start..end);
+        let graphemes: Vec<(usize, &str)> = text.grapheme_indices(true).collect();
+        let relative = offset.min(end) - start;
+        // Le graphème sous le curseur, ou celui juste avant en fin de ligne.
+        let Some(at) = graphemes.iter().rposition(|(i, _)| *i <= relative) else { return offset..offset };
+        let kind = class(graphemes[at].1);
+        let first = graphemes[..at].iter().rposition(|(_, g)| class(g) != kind).map_or(0, |i| i + 1);
+        let last = graphemes[at..].iter().position(|(_, g)| class(g) != kind).map_or(graphemes.len(), |i| at + i);
+        let byte = |index: usize| graphemes.get(index).map_or(text.len(), |(i, _)| *i);
+        start + byte(first)..start + byte(last)
+    }
+
     fn snap(&self, offset: usize) -> usize {
         let offset = self.floor_char(offset);
         let line = self.line_of(offset);
@@ -302,6 +354,25 @@ impl Document {
     pub fn from_utf16(&self, offset: usize) -> usize {
         let offset = offset.min(self.rope.len_utf16_cu());
         self.rope.char_to_byte(self.rope.utf16_cu_to_char(offset))
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Class {
+    Space,
+    Word,
+    Punctuation,
+}
+
+/// Lettres (accents compris), chiffres et `_` forment les mots.
+fn class(grapheme: &str) -> Class {
+    let first = grapheme.chars().next().unwrap_or(' ');
+    if first.is_whitespace() {
+        Class::Space
+    } else if first.is_alphanumeric() || first == '_' {
+        Class::Word
+    } else {
+        Class::Punctuation
     }
 }
 
@@ -498,6 +569,42 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "b");
         assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o755);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn word_motions() {
+        let mut doc = Document::from_text("  let été_2 = a.b();\nfin");
+        let mut stops = Vec::new();
+        for _ in 0..9 {
+            doc.move_cursor(Motion::WordRight, false);
+            stops.push(doc.head());
+        }
+        // let | été_2 | = | a | . | b | (); | fin de ligne → ligne suivante | fin
+        let text = doc.slice(0..doc.len());
+        let words: Vec<&str> = stops.windows(2).map(|w| text[w[0]..w[1]].trim_start()).collect();
+        assert_eq!(&text[..stops[0]], "  let");
+        assert_eq!(words, ["été_2", "=", "a", ".", "b", "();", "", "fin"]);
+
+        let mut back = Vec::new();
+        for _ in 0..9 {
+            doc.move_cursor(Motion::WordLeft, false);
+            back.push(doc.head());
+        }
+        let starts: Vec<String> = back.iter().map(|&i| text[i..].chars().take(3).collect()).collect();
+        assert_eq!(starts, ["fin", "\nfi", "();", "b()", ".b(", "a.b", "= a", "été", "let"]);
+    }
+
+    #[test]
+    fn word_under_the_cursor() {
+        let doc = Document::from_text("foo_bar  += été\n");
+        let word = |offset| doc.slice(doc.word_range(offset));
+        assert_eq!(word(0), "foo_bar");
+        assert_eq!(word(4), "foo_bar");
+        assert_eq!(word(8), "  ");
+        assert_eq!(word(9), "+=");
+        assert_eq!(word(13), "été");
+        // En fin de ligne : le dernier mot.
+        assert_eq!(word(17), "été");
     }
 
     #[test]

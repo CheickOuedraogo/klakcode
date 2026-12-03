@@ -24,6 +24,8 @@ dossier personnel.
 | Ctrl+F | Rechercher dans le fichier (Entrée / Maj+Entrée ou F3 / Maj+F3 : suivante / précédente) |
 | Ctrl+Maj+F | Rechercher dans le dossier (↑ ↓ puis Entrée pour ouvrir un résultat) |
 | Alt+C · Alt+W · Alt+R | Respecter la casse · mot entier · expression régulière |
+| Ctrl+← / → · Ctrl+Retour / Suppr | Mot précédent / suivant · effacer un mot (Option sur macOS) |
+| Double clic · triple clic | Sélectionner le mot · la ligne |
 | Ctrl+O · Ctrl+N · Ctrl+W | Ouvrir un fichier · nouvel onglet · fermer l'onglet |
 
 Sur macOS, Cmd remplace Ctrl ; Cmd+G et Cmd+Maj+G passent d'une occurrence à
